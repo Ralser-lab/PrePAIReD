@@ -1,11 +1,12 @@
-![License](https://img.shields.io/badge/License-MIT-blue.svg)
+[![License](https://img.shields.io/github/license/Ralser-lab/PrePAIReD)](LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.12-green.svg)
 ![R](https://img.shields.io/badge/R-4.4-276DC3.svg?logo=r&logoColor=white&v=2)
 ![Nextflow](https://img.shields.io/badge/Nextflow-26.0-3ac486.svg?logo=nextflow&logoColor=white)
-![Version](https://img.shields.io/badge/Version-0.1.3-orange.svg)
+![Version](https://img.shields.io/badge/Version-0.2.0-orange.svg)
 [![Docs](https://img.shields.io/badge/Docs-PDF-blue.svg)](docs/Manual_PrePAIReD.pdf)
 ![Last Commit](https://img.shields.io/github/last-commit/Ralser-lab/Preprocessing)
 ![Status](https://img.shields.io/badge/Status-Active-brightgreen.svg)
+[![DOI](https://img.shields.io/badge/DOI-10.64898%2F2026.11.27.769732-blue.svg)](https://doi.org/10.64898/2026.11.27.769732)
 
 # PrePAIReD
 
@@ -35,6 +36,7 @@ For a more detailed description and other use cases please check out the [Manual
 -   [Troubleshooting](#troubleshooting)
 -   [Minimal Requirements Summary](#minimal-requirements-summary)
 -   [Support](#support)
+-   [Citation](#citation)
 
 ------------------------------------------------------------------------
 
@@ -766,6 +768,36 @@ If you generate settings with the repository’s Python generator, you also need
 # Support
 
 If you encounter issues, please open a GitHub issue in this repository.
+
+[⬆ Back to top](#top)
+
+------------------------------------------------------------------------
+
+# Citation
+
+If you use PrePAIReD, please cite:
+
+> Lemke, O., Zühlke, B. M., Omranian, N., Bierbaum, D., Dierks, C., Gómez-Pérez, Á., Nagel, L. C., Basu, S., Mizrak, R. S., Farztdinov, V., Shomroni, O., Beckschulte, K., Mülleder, M., & Ralser, M. (2026). PrePAIReD: Preprocessing of Proteomic data sets to obtain robust and AI-Ready Data. *bioRxiv*. https://doi.org/10.64898/2026.11.27.769732
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
+@article{Lemke2026PrePAIReD,
+  author  = {Lemke, Oliver and Zühlke, Boris Martin and Omranian, Nooshin and Bierbaum, Dominik and Dierks, Clemens and Gómez-Pérez, Álvaro and Nagel, Luise Christine and Basu, Shaon and Mizrak, Roza Sürme and Farztdinov, Vadim and Shomroni, Orr and Beckschulte, Kai and Mülleder, Michael and Ralser, Markus},
+  title   = {{PrePAIReD: Preprocessing of Proteomic data sets to obtain robust and AI-Ready Data}},
+  journal = {bioRxiv},
+  year    = {2026},
+  month   = nov,
+  doi     = {10.64898/2026.11.27.769732},
+  url     = {https://doi.org/10.64898/2026.11.27.769732}
+}
+```
+
+</details>
+
+You can also use the **Cite this repository** button in the sidebar to copy the citation in APA or BibTeX format.
+
 
 [⬆ Back to top](#top)
 
