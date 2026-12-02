@@ -12,7 +12,7 @@
 #   docker image inspect --format '{{index .RepoDigests 0}}' mambaorg/micromamba:latest
 # and put the printed value here, e.g.
 #   ARG BASE_IMAGE=mambaorg/micromamba@sha256:<digest>
-# The build command stays the same: docker build -t unified_env_all:1.0 .
+# The build command stays the same: docker build -t unified_env_all:0.2.0 .
 #
 # The reference given here (tag or digest) is stored in the image as
 # UNIFIED_BASE_IMAGE and shown in image_versions.txt and env_log.txt. A tag
@@ -68,7 +68,7 @@ USER $MAMBA_USER
 # env_log.txt / env_log.pdf into the working directory ("What did this run use?").
 #
 # Copy the PDF of a built image to your computer:
-#   docker run --rm unified_env_all:1.0 cat /workflow/image_versions.pdf > image_versions_unified_env_all_1.0.pdf
+#   docker run --rm unified_env_all:0.2.0 cat /workflow/image_versions.pdf > image_versions_unified_env_all_0.2.0.pdf
 # =============================================================================
 USER root
 

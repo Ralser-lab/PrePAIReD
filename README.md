@@ -475,14 +475,14 @@ Before running the pipeline, choose the prebuilt registry image or build a local
 Local image setting in `nextflow.config`:
 
 ``` groovy
-params.container_image = 'unified_env_all:1.0'
+params.container_image = 'unified_env_all:0.2.0'
 docker.enabled = true
 ```
 
 Remote container example:
 
 ``` groovy
-params.container_image = 'ghcr.io/ralser-lab/preprocessing:1.1'
+params.container_image = 'ghcr.io/ralser-lab/preprocessing:0.2.0'
 docker.enabled = true
 ```
 
@@ -493,10 +493,10 @@ Nextflow can pull the registry image if it is missing locally. On that first run
 Update the build inputs that changed, such as `environment.yml` or `Dockerfile`, then build from the repository root under a new tag.
 
 ```bash
-docker build -t unified_env_all:1.1 .
+docker build -t unified_env_all:0.2.1 .
 ```
 
-Update `params.container_image`, or pass `--container_image unified_env_all:1.1` for one run. If distributing the image through a registry, tag and push it there and use the registry reference. Keep the exact image or its registry digest for reproducibility.
+Update `params.container_image`, or pass `--container_image unified_env_all:0.2.1` for one run. If distributing the image through a registry, tag and push it there and use the registry reference. Keep the exact image or its registry digest for reproducibility.
 
 [⬆ Back to top](#top)
 
@@ -579,7 +579,7 @@ cd PrePAIReD
 Check that `nextflow.config` contains:
 
 ```groovy
-params.container_image = 'ghcr.io/ralser-lab/preprocessing:1.1'
+params.container_image = 'ghcr.io/ralser-lab/preprocessing:0.2.0'
 ```
 ## Option 2: Build the Docker image locally
 
@@ -595,13 +595,13 @@ Make sure [Docker is running](#docker-environment-setup) before building the ima
 Build the Docker image locally:
 
 ```bash
-docker build -t unified_env_all:1.0 .
+docker build -t unified_env_all:0.2.0 .
 ```
 
 Check that `nextflow.config` contains:
 
 ```groovy
-params.container_image = 'unified_env_all:1.0'
+params.container_image = 'unified_env_all:0.2.0'
 ```
 
 ## In both cases

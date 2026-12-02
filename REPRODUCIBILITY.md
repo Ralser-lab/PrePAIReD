@@ -21,7 +21,7 @@ If only pipeline code changed and the software environment is unchanged, keep th
 
 If `Dockerfile`, `environment.yml`, R packages or the base image changes, use a new version, for example:
 
-`1.0 → 1.1`
+`0.2.0 → 0.2.1`
 
 A released image version should never be rebuilt with different contents.
 
@@ -51,13 +51,13 @@ This keeps the base image reproducible.
 Set the version in `nextflow.config`:
 
 ```groovy
-params.container_image = params.container_image ?: 'unified_env_all:1.1'
+params.container_image = params.container_image ?: 'unified_env_all:0.2.1'
 ```
 
 Build:
 
 ```bash
-docker build -t unified_env_all:1.1 .
+docker build -t unified_env_all:0.2.1 .
 ```
 
 The build automatically creates `image_versions.pdf` inside the image.
@@ -67,9 +67,9 @@ Save the PDF:
 ```bash
 mkdir -p image_versions
 
-docker run --rm unified_env_all:1.1 \
+docker run --rm unified_env_all:0.2.1 \
   cat /workflow/image_versions.pdf \
-  > image_versions/image_versions_unified_env_all_1.1.pdf
+  > image_versions/image_versions_unified_env_all_0.2.1.pdf
 ```
 
 Open it and check:
@@ -84,7 +84,7 @@ Also verify that the important Python and R package versions look correct.
 
 ```bash
 git add -A
-git commit -m "Release: unified_env_all:1.1"
+git commit -m "Release: unified_env_all:0.2.1"
 git status
 ```
 
