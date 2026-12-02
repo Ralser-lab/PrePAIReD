@@ -935,4 +935,6 @@ RUN environment_versions /workflow/image_versions.txt IMAGE && \
 
 USER $MAMBA_USER
 
+LABEL org.opencontainers.image.source="https://github.com/Ralser-lab/PrePAIReD"
+
 CMD ["bash"]

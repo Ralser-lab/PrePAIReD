@@ -13,7 +13,7 @@ For a release, the image PDF should show **3/3 checks passed** and the run PDF *
 
 ## New release
 
-Run everything from the `Preprocessing` folder.
+Run everything from the `PrePAIReD` folder.
 
 ### 1. Choose the image version
 
@@ -46,37 +46,37 @@ This keeps the base image reproducible.
 
 ---
 
-### 3. Set and build the image version
+### 3. Build and publish the image
+
+Build for Linux/HPC (amd64) and Apple Silicon (arm64) and push it to GitHub. You need a classic GitHub token with `write:packages`:
+
+```bash
+echo YOUR_TOKEN | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
+docker buildx create --use --name multiarch
+docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/ralser-lab/preprocessing:0.2.1 --push .
+```
+
+If `docker buildx create` says the builder already exists, run `docker buildx use multiarch` instead.
+
+Check that it can be downloaded without logging in, and save its report:
+
+```bash
+docker logout ghcr.io
+docker pull ghcr.io/ralser-lab/preprocessing:0.2.1
+
+mkdir -p image_versions
+docker run --rm ghcr.io/ralser-lab/preprocessing:0.2.1 \
+  cat /workflow/image_versions.pdf \
+  > image_versions/image_versions_preprocessing_0.2.1.pdf
+```
+
+Open the PDF and check: **3/3 reproducibility checks passed**, and that the important Python and R package versions look correct.
 
 Set the version in `nextflow.config`:
 
 ```groovy
-params.container_image = params.container_image ?: 'unified_env_all:0.2.1'
+params.container_image = params.container_image ?: 'ghcr.io/ralser-lab/preprocessing:0.2.1'
 ```
-
-Build:
-
-```bash
-docker build -t unified_env_all:0.2.1 .
-```
-
-The build automatically creates `image_versions.pdf` inside the image.
-
-Save the PDF:
-
-```bash
-mkdir -p image_versions
-
-docker run --rm unified_env_all:0.2.1 \
-  cat /workflow/image_versions.pdf \
-  > image_versions/image_versions_unified_env_all_0.2.1.pdf
-```
-
-Open it and check:
-
-**3/3 reproducibility checks passed**
-
-Also verify that the important Python and R package versions look correct.
 
 ---
 
@@ -101,7 +101,8 @@ nothing to commit, working tree clean
 Run the pipeline normally, for example:
 
 ```bash
-nextflow run nextflow.nf \
+cd "/PATH/TO/WORKDIR/"
+nextflow run "/PATH/TO/PrePAIReD/nextflow.nf" \
   -profile linux_docker_user \
   --memory '5 GB' \
   --cpus 1
@@ -119,3 +120,16 @@ Open it and check:
 
 **5/5 reproducibility checks passed**
 
+Also check that the image shown is `ghcr.io/ralser-lab/preprocessing:0.2.1`.
+
+---
+
+### 6. Publish
+
+Only after steps 3 and 5 passed:
+
+```bash
+git push
+git tag v0.2.1
+git push --tags
+```
