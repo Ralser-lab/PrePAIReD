@@ -1767,7 +1767,15 @@ workflow {
                      "[git diff HEAD]\n${diffText ?: '(no changes to tracked files)'}\n\n" +
                      "[Untracked files (content not included)]\n${untracked ?: '(none)'}"
     }
+    // def imageId = captureCommand(['docker', 'image', 'inspect', '--format', '{{.Id}}', imageName])
     def imageId = captureCommand(['docker', 'image', 'inspect', '--format', '{{.Id}}', imageName])
+    if( !imageId && imageName.contains('/') ) {
+        // Registry image not on this computer yet: download it now, so its ID
+        // and digest can be recorded in env_log (Nextflow would pull it later anyway).
+        println "Pulling image     : ${imageName} ..."
+        captureCommand(['docker', 'pull', imageName])
+        imageId = captureCommand(['docker', 'image', 'inspect', '--format', '{{.Id}}', imageName])
+    }
     def imageDigests = captureCommand(['docker', 'image', 'inspect', '--format', '{{join .RepoDigests ", "}}', imageName])
     def imageCreated = captureCommand(['docker', 'image', 'inspect', '--format', '{{.Created}}', imageName])
     def imagePlatform = captureCommand(['docker', 'image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', imageName])
