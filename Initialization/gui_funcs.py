@@ -657,6 +657,23 @@ def write_parameter_file(workdir, workflow_data, step_names, step_collection, me
                                     if el_["parent"] is not None:
                                         for i in range(len(el_["children"])):
                                             child_vals[i] += str(el_["children"][i]["child"])+";"
+                                if param == "imputation_sample_hierarchies":
+                                    parent_list = []
+                                    child_lists = {i: [] for i in child_vals}
+                                    for el_ in el:
+                                        if el_["parent"] is None:
+                                            continue
+                                        p = str(el_["parent"])
+                                        if parent_list and parent_list[-1] == p:
+                                            # same level as the previous entry -> append with "_"
+                                            for i in child_lists:
+                                                child_lists[i][-1] += "_" + str(float(el_["children"][i]["child"]))
+                                        else:
+                                            parent_list.append(p)
+                                            for i in child_lists:
+                                                child_lists[i].append(str(float(el_["children"][i]["child"])))
+                                    parent_vals = ";".join(parent_list)
+                                    child_vals = {i: ";".join(child_lists[i]) for i in child_lists}
                                 
                                 el = [{"parent":parent_vals.strip(";"), "child":child_vals[i].strip(";")} for i in child_vals]
                             if el[0]["parent"] and el[0]["child"]:
