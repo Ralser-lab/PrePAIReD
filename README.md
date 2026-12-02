@@ -482,7 +482,7 @@ docker.enabled = true
 Remote container example:
 
 ``` groovy
-params.container_image = 'ghcr.io/ralser-lab/preprocessing:1.0'
+params.container_image = 'ghcr.io/ralser-lab/preprocessing:1.1'
 docker.enabled = true
 ```
 
@@ -579,7 +579,7 @@ cd PrePAIReD
 Check that `nextflow.config` contains:
 
 ```groovy
-params.container_image = 'ghcr.io/ralser-lab/preprocessing:1.0'
+params.container_image = 'ghcr.io/ralser-lab/preprocessing:1.1'
 ```
 ## Option 2: Build the Docker image locally
 
