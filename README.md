@@ -60,8 +60,8 @@ For manual use no further software is required (see [Environment setup](environm
 Clone the repository:
 
 ``` bash
-git clone https://github.com/Ralser-lab/Preprocessing.git
-cd Preprocessing
+git clone https://github.com/Ralser-lab/PrePAIReD.git
+cd PrePAIReD
 ```
 
 Or download manually via GitHub **Code → Download ZIP**.
@@ -475,14 +475,14 @@ Before running the pipeline, choose the prebuilt registry image or build a local
 Local image setting in `nextflow.config`:
 
 ``` groovy
-params.container_image = 'unified_env_all:0.2.0'
+params.container_image = params.container_image ?: 'unified_env_all:0.2.0'
 docker.enabled = true
 ```
 
 Remote container example:
 
 ``` groovy
-params.container_image = 'ghcr.io/ralser-lab/preprocessing:0.2.0'
+params.container_image = params.container_image ?: 'ghcr.io/ralser-lab/preprocessing:0.2.0'
 docker.enabled = true
 ```
 
@@ -579,8 +579,17 @@ cd PrePAIReD
 Check that `nextflow.config` contains:
 
 ```groovy
-params.container_image = 'ghcr.io/ralser-lab/preprocessing:0.2.0'
+params.container_image = params.container_image ?: 'ghcr.io/ralser-lab/preprocessing:0.2.0'
 ```
+
+Optional, but recommended: download the image once before the first run. Nextflow would download it automatically, but only after the run has started; pulling it first lets `env_log.pdf` record the image ID and digest from the very first run:
+
+```bash
+docker pull ghcr.io/ralser-lab/preprocessing:0.2.0
+```
+
+The GitHub image runs on Linux/HPC (amd64) and on Apple Silicon Macs (arm64).
+
 ## Option 2: Build the Docker image locally
 
 Clone the repository and enter the directory:
@@ -598,10 +607,12 @@ Build the Docker image locally:
 docker build -t unified_env_all:0.2.0 .
 ```
 
+Note: the image is built for the computer it is built on (e.g. an Apple Silicon Mac builds an arm64-only image).
+
 Check that `nextflow.config` contains:
 
 ```groovy
-params.container_image = 'unified_env_all:0.2.0'
+params.container_image = params.container_image ?: 'unified_env_all:0.2.0'
 ```
 
 ## In both cases
@@ -623,6 +634,12 @@ Run the pipeline using the absolute path to the workflow:
 
 ```bash
 nextflow run "/PATH/TO/PrePAIReD/nextflow.nf"
+```
+
+To use a different image for a single run, without editing `nextflow.config`, add `--container_image`:
+
+```bash
+nextflow run "/PATH/TO/PrePAIReD/nextflow.nf" --container_image 'unified_env_all:0.2.0'
 ```
 
 ---
