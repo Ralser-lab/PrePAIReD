@@ -45,8 +45,6 @@ functions:
 import re
 import numpy as np
 import pandas as pd
-from tkinter import Tk
-from tkinter.filedialog import askopenfilename
 import os.path
 import os
 import glob
@@ -55,7 +53,8 @@ import argparse
 import json
 import sys
 import itertools
-from tkinter.filedialog import askopenfilename, askdirectory
+# tkinter is imported inside the GUI functions only (create_filename_annotations_file,
+# skip_parser_init), so this module can be imported on systems without Tk
 
 def zscore_transform(df, robust=False, axis:int=0):
     """
@@ -624,6 +623,8 @@ def create_filename_annotations_file(path, file, profile_annotation_file, profil
         profile_order.sort()
     try:  # try to load existing file profile_annotation_file or if requested open GUI to select file
         if profile_annotation == "from_file":
+            from tkinter import Tk
+            from tkinter.filedialog import askopenfilename
             root = Tk()
             root.withdraw()
             profile_annotation_file_GUI = askopenfilename(initialdir="../")
@@ -1543,6 +1544,7 @@ def skip_parser_init(module, report_folder="report_folder"):
         Name of the output file: data_${counter}.tsv using a two digit counter.
 
     """
+    from tkinter.filedialog import askopenfilename, askdirectory
     counter = int(input("Please define the counter value (int): "))
     workdir_fp = askdirectory(title="Please select your working directory (where you can find all module subdirectories)",initialdir=os.path.abspath(os.getcwd()))
     if module == "FILTERING_LONG":

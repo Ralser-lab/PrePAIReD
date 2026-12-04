@@ -349,7 +349,7 @@ def data_read_column(filename, column_name, dtype=str):
     column : np.array
         Array containing all the values of the column
     """
-    log = time.strftime("%Y-%m-%d%t%H:%M:%S") + "\tLoading colum "+ column_name +" of input file " + data_df_fp + "\n"
+    log = time.strftime("%Y-%m-%d%t%H:%M:%S") + "\tLoading colum "+ column_name +" of input file " + filename + "\n"
     if "parquet" in filename.split("."):
          column = pd.read_parquet(filename, columns=[column_name], engine="pyarrow")
     else: # read tsv file
@@ -554,15 +554,15 @@ def create_mask(mask_arr, mask_description_df, precursor_codes, precursor_labels
     mask_arr = mask_arr == 1
     return mask_df, mask_description_df, mask_arr
 
-def long_to_wide_format(keep_arr, precursor_codes, precursor_labels, file_codes, file_labels, metadata_df, metadata_filename_col="File.Name",metadata_sample_col="Sample.Name", replace_zeroes=True, filter_codes = None):    
+def long_to_wide_format(keep_arr, precursor_codes, precursor_labels, file_codes, file_labels, metadata_df, data_fp, values_col="Precursor.Quantity", metadata_filename_col="File.Name",metadata_sample_col="Sample.Name", replace_zeroes=True, filter_codes = None):
     """
-    Transforms long format data frame to wide format. 
+    Transforms long format data frame to wide format.
     author: BZ, OL
-    
+
     Parameters
     ----------
-    mask_arr : np.array
-        array in which mask values are saved
+    keep_arr : np.array
+        boolean array specifying which entries are kept (True) or set to NaN (False).
     precursor_codes : np.array
         array containg the indices for the rows.
     precursor_labels : np.array
@@ -573,6 +573,10 @@ def long_to_wide_format(keep_arr, precursor_codes, precursor_labels, file_codes,
         array containg the labels for the columns matching file_codes.
     metadata_df : pd.DataFrame
         metadata mapping diann_sample_column (File.Name/Run) to shorter run names.
+    data_fp : str
+        path to the long format input file (.tsv or .parquet) from which values_col is read.
+    values_col : str, optional
+        column in data_fp containing the quantitative values. The default is "Precursor.Quantity".
     metadata_filename_col : str, optional
         column name with complete filenames in metadata, which match file names in long_df[input_filename_col]. The default is "File.Name".
     metadata_sample_col : str, optional
@@ -588,7 +592,7 @@ def long_to_wide_format(keep_arr, precursor_codes, precursor_labels, file_codes,
         dataframe with precursors as rows and runs as columns, with values explaining why precursors were filtered and which were measured.
     """
     
-    values_arr, log_ = data_read_column(data_df_fp, parameters_dict["input_values_column"], dtype=float)
+    values_arr, log_ = data_read_column(data_fp, values_col, dtype=float)
     if filter_codes is not None:
         values_arr = values_arr[filter_codes]
     values_arr = values_arr.copy()
@@ -1190,7 +1194,9 @@ if __name__ == "__main__":
         wide_df = long_to_wide_format(mask_arr, 
                                       precursor_codes, precursor_labels, 
                                       file_codes, file_labels, 
-                                      metadata_df, 
+                                      metadata_df,
+                                      data_fp=data_df_fp,
+                                      values_col=parameters_dict["input_values_column"],
                                       metadata_filename_col=parameters_dict["metadata_filename_column"],
                                       metadata_sample_col=parameters_dict["metadata_sample_column"],
                                       filter_codes = filter_codes)

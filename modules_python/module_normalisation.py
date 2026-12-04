@@ -211,9 +211,10 @@ def exclude_outlier_normalization_factors(profiles_group,normalization_factors,m
         min_nf=normalization_factors_df["NormalizationFactor"].median() - rel_threshold * helper.mad(normalization_factors_df["NormalizationFactor"])
     normalization_factors_df["keep"]=normalization_factors_df.map(lambda x: min_nf < x < max_nf)
     if all(normalization_factors_df["keep"].values==False):
-        module_output += "###ERROR###: No samples remaining after outlier exclusion.\n"
-        helper.logger(log_file,module_output)
-        sys.exit(1)
+        err = ValueError("No samples remaining after outlier exclusion of normalization factors.")
+        # keep the messages collected so far, so the caller can write them to the log
+        err.module_output = module_output
+        raise err
     #print("Following samples were excluded due to extreme normalization factors in group "+group+":")
     #print(normalization_factors[~normalization_factors["keep"]].index.tolist())
     module_output += time.strftime("%Y-%m-%d%t%H:%M:%S")+"\tFollowing samples were excluded due to extreme normalization factors:\n\t\t\t\t"
@@ -256,9 +257,11 @@ def normalize_from_peptide_list(data_df,normpeptides_list,id_mapping_df,output_d
         rows equal protein groups, columns correspond to samples and values in the dataframe to intensities.
     normpeptides_list : list
         list of peptides selecting subset of peptides used for normalization.
+        Only precursors present in data_df are used; missing ones are reported
+        as ###WARNING### in the log. Raises a ValueError if none is present.
     id_mapping_df : pd.DataFrame
         DataFrame containing a column named precursor_col matching index in data_df and a column peptide_col matching peptides in normpeptides_list; index is irrelevant.
-    out_dir_fp : str
+    output_dir_fp : str
         File path of the output directory to save the normalization factors.
     normlabel : str or None, optional
         a substring selecting only precursors containing normlabel and being part of normpeptides_list. E.g. "-H" would select only heavy labelled precursors from normpeptides_list. The default is None.
@@ -293,11 +296,21 @@ def normalize_from_peptide_list(data_df,normpeptides_list,id_mapping_df,output_d
     """
     #initialize log
     log=""
-    # get dataframe with precursors originating from normpeptides_list
+    # get precursors originating from normpeptides_list
+    normprecursors_list = list(id_mapping_df[id_mapping_df[peptide_col].isin(normpeptides_list)][precursor_col])
     if normlabel is not None:
-        normprecursors_df = data_df.loc[list(filter(lambda x: normlabel in x, id_mapping_df[id_mapping_df[peptide_col].isin(normpeptides_list)][precursor_col]))]
-    else:
-        normprecursors_df = data_df.loc[id_mapping_df[id_mapping_df[peptide_col].isin(normpeptides_list)][precursor_col]]
+        normprecursors_list = [x for x in normprecursors_list if normlabel in x]
+    # use only precursors present in the data (e.g. not removed by previous filtering)
+    normprecursors_present = [x for x in normprecursors_list if x in data_df.index]
+    n_missing = len(normprecursors_list) - len(normprecursors_present)
+    if n_missing > 0:
+        log += "###WARNING###: " + str(n_missing) + " of " + str(len(normprecursors_list)) \
+            + " precursors from the peptide list are not present in the data and are not used for normalization.\n"
+    if len(normprecursors_present) == 0:
+        err = ValueError("None of the precursors from the peptide list are present in the data.")
+        err.module_output = log
+        raise err
+    normprecursors_df = data_df.loc[normprecursors_present]
     # select a subset of IDs which is present in at least nan_intersect_thresh *100% samples
     if normalization_on_intersecting_precs:
        #extract precursors present over all samples
@@ -305,10 +318,10 @@ def normalize_from_peptide_list(data_df,normpeptides_list,id_mapping_df,output_d
        intersect_precursors = normprecursors_df.replace(0,np.nan).dropna(thresh=abs_nan_intersect_thresh).index
        log += time.strftime("%Y-%m-%d%t%H:%M:%S")+"\t"+str(len(intersect_precursors)) + " precursors that are present in " + str(nan_intersect_thresh*100) + "% of all samples are used for normalization across samples.\n"
     else:
-        intersect_precursors = data_df.index
+        intersect_precursors = normprecursors_df.index
     nfs = get_normalization_factors(normprecursors_df.loc[intersect_precursors])
     normalization_factors_df=pd.DataFrame(index=data_df.columns,columns=["NormalizationFactor"],data=nfs)
-    normalization_factors_df.to_csv(os.path.join(out_dir_fp,"Normalization_factors.tsv"),sep="\t")
+    normalization_factors_df.to_csv(os.path.join(output_dir_fp,"Normalization_factors.tsv"),sep="\t")
 
     if exclude_outlier_nfs: #if normalization factor is np.inf, not sufficient precursors where measured in given sample
        normprecursors_trim_df = normprecursors_df
@@ -321,15 +334,15 @@ def normalize_from_peptide_list(data_df,normpeptides_list,id_mapping_df,output_d
               intersect_precursors = normprecursors_trim_df.replace(0,np.nan).dropna(thresh=abs_nan_intersect_thresh).index
               log += time.strftime("%Y-%m-%d%t%H:%M:%S")+"\t"+str(len(intersect_precursors)) + " precursors that are present in " + str(nan_intersect_thresh*100) + "% of all samples are used for normalization across samples.\n"
            else:
-               intersect_precursors = data_df.index
+               intersect_precursors = normprecursors_trim_df.index
            #repeat normalization procedure on selected samples
            nfs=get_normalization_factors(normprecursors_trim_df.loc[intersect_precursors],axis=axis)
            if (np.min(nfs)>min_nf) & (np.max(nfs)<max_nf):
                break
        #save final normalization factors
        normalization_factors_df = pd.DataFrame(index=normprecursors_trim_df.columns,columns=["NormalizationFactor"],data=nfs)
-       normalization_factors_df.to_csv(os.path.join(out_dir_fp,"Normalization_factors_trim.tsv"),sep="\t")
-       data_norm_df = data_df[normprecursors_trim_df.coluns] + nfs
+       normalization_factors_df.to_csv(os.path.join(output_dir_fp,"Normalization_factors_trim.tsv"),sep="\t")
+       data_norm_df = data_df[normprecursors_trim_df.columns] + nfs
     else:
        data_norm_df = data_df + nfs
        
@@ -730,6 +743,13 @@ if __name__ == "__main__":
     except Exception as e:
         e_type, e_obj, e_tb = sys.exc_info()
         script_name = os.path.split(e_tb.tb_frame.f_code.co_filename)[1]
+        # write messages collected before the error (including those collected
+        # inside the normalisation function, if attached to the error), then the error itself
+        attached_output = getattr(e, "module_output", "")
+        if not attached_output.startswith(module_output):
+            # function only collected its own messages (e.g. normalize_from_peptide_list)
+            attached_output = module_output + attached_output
+        helper.logger(log_file, attached_output)
         helper.logger(log_file, "###ERROR### Module " +script_name + " ran into an error at line : " + str(e_tb.tb_lineno) + ": " + str(e) + "\n")
         if exit_module:
             sys.exit("Normalisation exited with an error.")

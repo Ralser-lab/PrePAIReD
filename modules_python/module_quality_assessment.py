@@ -11,7 +11,7 @@ import os
 import argparse
 import re
 import ast
-from tkinter.filedialog import askopenfilename, askdirectory
+# tkinter is imported in the interactive branch of __main__ only
 
 import numpy as np
 import pandas as pd
@@ -3155,6 +3155,7 @@ if __name__ == "__main__":
             print("Step not found. No step is evaluated evaluated")
             sys.exit(0)
 
+        from tkinter.filedialog import askopenfilename, askdirectory
         workdir = askdirectory(title="Please select your working directory", initialdir=os.path.abspath(os.getcwd()))
         meta_df_fp = askopenfilename(title="Please select the metadata file", initialdir=workdir)       
         config_fp = askopenfilename(title="Please select the evaluation config file", initialdir=workdir)

@@ -24,20 +24,22 @@ General comments:
 #general
 import sys
 import warnings
-warnings.filterwarnings("ignore")
 import pandas as pd
 import numpy as np
 import time
 import os
 from tqdm import tqdm
 
+# harmony-pytorch processes samples in blocks of int(n_samples * 0.05) and loops
+# forever if this is 0, i.e. for fewer than 20 samples
+HARMONY_MIN_SAMPLES = 20
+
 #statistics and modelling
-import pycombat #CoAxLab
-from harmony import harmonize
+# optional packages pycombat (CoAxLab), harmony and skmisc are imported inside
+# the functions using them, so the module can be imported without them
 from sklearn.preprocessing import StandardScaler
 from scipy import stats
 from sklearn import linear_model
-from skmisc import loess
 from sklearn import metrics
 
 import module_helper as helper
@@ -62,7 +64,15 @@ def batchcorrect_harmony(
         metadata_df (pd.DataFrame) : Metadata for the samples, must align with `data_df` by index.
         batch_key (list) : List of column names in `metadata_df` that define batch groupings.
         seed (int) : Random seed for reproducibility.
-        **kwargs: Additional keyword arguments passed to the `harmonize` function
+        **kwargs: Additional keyword arguments passed to the `harmonize` function.
+            If `n_clusters` is None or missing, max(2, min(100, n_samples // 30))
+            is used (harmony's own default, but at least 2 clusters, as harmony's
+            default gives 0 clusters for fewer than 30 samples).
+
+    Raises:
+    -------
+        ValueError: if fewer than HARMONY_MIN_SAMPLES (20) samples are given, as
+            harmony-pytorch does not terminate for such small data sets.
 
     Returns:
     -------
@@ -72,6 +82,19 @@ def batchcorrect_harmony(
     """
     log_string = ""
     log_string += time.strftime("%Y-%m-%d%t%H:%M:%S: "+"\tStart HARMONY batch correction\n")
+
+    n_samples = data_df.shape[0]
+    if n_samples < HARMONY_MIN_SAMPLES:
+        raise ValueError(
+            f"Harmony requires at least {HARMONY_MIN_SAMPLES} samples, "
+            f"but only {n_samples} samples are given.")
+
+    if kwargs.get("n_clusters") is None:
+        kwargs["n_clusters"] = max(2, min(100, n_samples // 30))
+        log_string += time.strftime("%Y-%m-%d%t%H:%M:%S") \
+            + f"\tharmony_n_clusters not set, using default of {kwargs['n_clusters']} clusters.\n"
+
+    from harmony import harmonize
 
     # Apply harmony algorithm
     data_arr = data_df.to_numpy()
@@ -83,7 +106,7 @@ def batchcorrect_harmony(
         index=data_df.index, columns=data_df.columns)
 
     log_string += time.strftime("%Y-%m-%d%t%H:%M:%S"\
-                      +"\tFinished HARMONY batch correction")
+                      +"\tFinished HARMONY batch correction\n")
 
     return data_processed_df, log_string
 
@@ -110,6 +133,7 @@ def batchcorrect_combat(
     Notes:
     -----
     - If the corrected data contains only NaNs, None is returned instead of the data and the error is written to the log.
+    - Raises a ValueError if a batch has fewer than 2 samples among the samples used for fitting.
     - Ensure that the covariate columns in `cov_preserve_list` and `cov_adjust_list` exist in `metadata_df`.
     - Low variance in features or improper imputation can lead to failed correction with all NaN results.
     - Non-numeric covariates in `cov_preserve_list` and covariates of dtype "nominal" in
@@ -147,6 +171,8 @@ def batchcorrect_combat(
     log_string : str
         Log messages, warnings and errors.
     """
+    import pycombat #CoAxLab
+
     def _timestamp(msg):
         return time.strftime("%Y-%m-%d%t%H:%M:%S") + f"\t{msg}\n"
 
@@ -199,6 +225,14 @@ def batchcorrect_combat(
 
     def _rows(A):
         return None if A is None else A[fit_mask]
+
+    # ComBat needs at least 2 samples per batch in the samples used for fitting
+    samples_per_batch = pd.Series(b[fit_mask]).value_counts()
+    small_batches = samples_per_batch[samples_per_batch < 2]
+    if len(small_batches) > 0:
+        raise ValueError(
+            "ComBat requires at least 2 samples per batch (in the samples used for fitting). "
+            f"Batch(es) with fewer samples: {small_batches.to_dict()}.")
 
     combat_model = pycombat.Combat().fit(Y=Y[fit_mask], b=b[fit_mask], X=_rows(X), C=_rows(C))
 
@@ -786,6 +820,7 @@ def adjust_confounders(
             data_processed_df.loc[common_samples, idx] = data_processed_df.loc[common_samples, idx] - n + median_abundance
 
         elif model_string=="loess":
+            from skmisc import loess
             estimator=loess.loess(C_fz, data_processed_df.loc[sample_index, idx])
             try:
                 estimator.fit()
@@ -1058,7 +1093,8 @@ def adjust_confounders_batchwise(
 #%%
 
 if __name__ == "__main__":
-    
+
+    warnings.filterwarnings("ignore")
     module = "CORRECTION"
     #set parameters
     if len(sys.argv) <= 1:
@@ -1252,8 +1288,17 @@ if __name__ == "__main__":
     
     try:
         if parameters_dict["correct_method"] == "harmony":
-    
-            # translate harmony parameter from dict 
+
+            # harmony does not terminate for fewer than HARMONY_MIN_SAMPLES samples
+            if data_df.shape[0] < HARMONY_MIN_SAMPLES:
+                log_string += \
+                        f"###ERROR###: Harmony requires at least {HARMONY_MIN_SAMPLES} samples, "\
+                        +f"but only {data_df.shape[0]} samples are given.\n"
+                helper.logger(log_file,log_string)
+                if exit_module:
+                    sys.exit(1)
+
+            # translate harmony parameter from dict
             harmony_kwargs_dict = {
                     "_".join(k.split("_")[1:]):v for k,v in parameters_dict.items()
                     if k.startswith("harmony")}
@@ -1315,7 +1360,20 @@ if __name__ == "__main__":
 
             if parameters_dict["combat_cols_adjust_dtypes"] is None:
                 parameters_dict["combat_cols_adjust_dtypes"] = []
-    
+
+            # ComBat needs at least 2 samples per batch (in the samples used for fitting)
+            fit_idx = data_df.index if fitsamples_idx_list is None else \
+                data_df.index[data_df.index.isin(fitsamples_idx_list)]
+            samples_per_batch = metadata_df.loc[fit_idx, parameters_dict["batch_cols_meta"][0]].astype(str).value_counts()
+            small_batches = samples_per_batch[samples_per_batch < 2]
+            if len(small_batches) > 0:
+                log_string += \
+                        "###ERROR###: ComBat requires at least 2 samples per batch (in the samples used for fitting)."\
+                        +f"\n\t\t\t\tBatch(es) with fewer samples in '{parameters_dict['batch_cols_meta'][0]}': {small_batches.to_dict()}.\n"
+                helper.logger(log_file,log_string)
+                if exit_module:
+                    sys.exit(1)
+
             data_processed_df, log_string_combat = batchcorrect_combat(
                 data_df = data_df,
                 metadata_df = metadata_df,
