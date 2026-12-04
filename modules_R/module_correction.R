@@ -12,11 +12,21 @@ suppressPackageStartupMessages({
 
 # Pipeline-safe helper sourcing
 script_path <- (function() {
+    # 1) loaded via source(): take the innermost source() frame, i.e. this file
+    #    (also works when source() is called from another script or a function)
+    for (i in rev(seq_len(sys.nframe()))) {
+        ofile <- sys.frame(i)$ofile
+        if (!is.null(ofile)) {
+            # source(..., chdir = TRUE) has already changed into the file's dir
+            if (!file.exists(ofile)) ofile <- file.path(getwd(), basename(ofile))
+            return(normalizePath(ofile))
+        }
+    }
+    # 2) run via: Rscript path/to/script.R
     args <- commandArgs(trailingOnly = FALSE)
     file_arg <- grep("^--file=", args, value = TRUE)
-    if (length(file_arg)) return(normalizePath(sub("^--file=", "", file_arg)))
-    if (!is.null(sys.frames()[[1]]$ofile)) return(normalizePath(sys.frames()[[1]]$ofile))
-    stop("Can't determine script path.")
+    if (length(file_arg)) return(normalizePath(sub("^--file=", "", file_arg[1])))
+    stop("Can't determine script path. Run via: Rscript --vanilla path/to/script.R or source() the file.")
 })()
 
 script_dir <- dirname(script_path)
@@ -120,14 +130,11 @@ check_feature_presence_batch <- function(present_matrix, meta_df,
 batch_correct <- function(datapath, parampath, outpath,
                           metadata, log_file, counter){
 
-    ## build input paths robustly (no dependence on trailing "/")
-    in_data_file <- datapath
-    in_mask_file <- sub("\\.tsv$", "_mask.tsv", datapath)
-
     parameter_list <- read_JSON(parampath)
 
     ## read data (read_tsv_pd checks the feature column for duplicates)
-    quant_df <- read_tsv_pd(in_data_file)
+    quant_df <- read_tsv_pd(datapath)
+    index_name <- attr(quant_df, "index_name")
 
     ## read metadata
     ## --- The original code used read.table(row.names = 1), which keys the
@@ -164,7 +171,7 @@ batch_correct <- function(datapath, parampath, outpath,
     }
 
     ## set seed
-    set.seed(parameter_list[["seed"]] + counter)
+    set_module_seed(parameter_list, counter)
 
     ## align samples
     common <- intersect(colnames(quant_df), rownames(meta_df))
@@ -235,16 +242,13 @@ batch_correct <- function(datapath, parampath, outpath,
 
     corrected_df <- run_with_logging(main_batch, log_file)
 
-    ## write corrected data
-    out_data_file <- file.path(outpath,
-                               sprintf("data_%02d.tsv", as.numeric(counter)))
-    write_tsv_pd(corrected_df, out_data_file)
-
-    ## pass the mask through unchanged (the data contract is data + mask +
-    ## id_mapping per stage; there is no mask_description file).
-    out_mask_file <- file.path(outpath,
-                               sprintf("data_%02d_mask.tsv", as.numeric(counter)))
-    write_tsv_pd(read_tsv_pd(in_mask_file), out_mask_file)
+    ## write corrected data and pass the mask and mask description through
+    ## unchanged (batch correction does not change the mask)
+    masks <- read_mask_files(datapath, description = TRUE)
+    write_module_outputs(outpath, counter, corrected_df,
+                         mask = masks$mask,
+                         mask_description = masks$mask_description,
+                         index_name = index_name)
 
     return(NULL)
 }

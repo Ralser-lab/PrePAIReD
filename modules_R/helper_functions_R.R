@@ -43,7 +43,9 @@ check_unique_ids <- function(ids, source_file, id_label) {
 #'   (like \code{index_col = 0} in pandas) after checking it for duplicates.
 #' @param id_label Name of the id column used in the duplicate error message.
 #' @param sep Field separator, "\t" by default ("auto" lets fread detect it).
-#' @return data.frame; with row_names = TRUE the first column becomes row names.
+#' @return data.frame; with row_names = TRUE the first column becomes row names
+#'   and its header is kept as attribute "index_name" (like the index name in
+#'   pandas; not set if the header is empty).
 read_tsv_pd <- function(path, row_names = TRUE, id_label = "feature", sep = "\t") {
   df <- fread(path,
               sep = sep,
@@ -64,8 +66,13 @@ read_tsv_pd <- function(path, row_names = TRUE, id_label = "feature", sep = "\t"
   if (row_names) {
     ids <- as.character(df[[1]])
     check_unique_ids(ids, path, id_label)
+    # fread names an empty header "V1"; only keep a real index name
+    index_name <- names(df)[1]
     df[[1]] <- NULL
     rownames(df) <- ids
+    if (!is.na(index_name) && nzchar(index_name) && index_name != "V1") {
+      attr(df, "index_name") <- index_name
+    }
   }
   df
 }
@@ -75,18 +82,100 @@ read_tsv_pd <- function(path, row_names = TRUE, id_label = "feature", sep = "\t"
 #' Writes row names as the first column (like \code{DataFrame.to_csv(sep = "\t")})
 #' and quotes only fields containing a tab, \code{"} or a newline, doubling
 #' inner \code{"} (pandas' \code{QUOTE_MINIMAL}). Missing values are written as
-#' empty fields.
+#' empty fields. The header of the row-name column is \code{index_name}
+#' (like the index name in pandas); without one it is left empty.
 #' @param df data.frame or matrix to write.
 #' @param path Output file path.
+#' @param index_name Header of the row-name column, e.g. "Precursor.Id".
+#'   Defaults to the "index_name" attribute set by \code{read_tsv_pd()}.
 #' @return Invisibly NULL.
-write_tsv_pd <- function(df, path) {
-  fwrite(as.data.frame(df),
-         path,
-         sep = "\t",
-         quote = "auto",
-         qmethod = "double",
-         row.names = TRUE,
-         na = "")
+write_tsv_pd <- function(df, path, index_name = attr(df, "index_name")) {
+  force(index_name)  # take the attribute before as.data.frame() can drop it
+  df <- as.data.frame(df)
+  if (is.null(index_name) || is.na(index_name) || !nzchar(index_name)) {
+    fwrite(df, path, sep = "\t", quote = "auto", qmethod = "double",
+           row.names = TRUE, na = "")
+  } else {
+    out <- data.frame(rownames(df), df, check.names = FALSE,
+                      stringsAsFactors = FALSE)
+    names(out)[1] <- index_name
+    fwrite(out, path, sep = "\t", quote = "auto", qmethod = "double",
+           row.names = FALSE, na = "")
+  }
+  invisible(NULL)
+}
+
+#' @title Set the seed of a module step
+#' @description
+#' Sets \code{seed + counter} as in the Python modules, so every step gets its
+#' own reproducible seed. If no seed is given in the parameters, no seed is set.
+#' @param parameter_list Parameter list as returned by \code{read_JSON()}.
+#' @param counter Step counter (numeric or a string such as "04").
+#' @return Invisibly the seed used (NULL if none was set).
+set_module_seed <- function(parameter_list, counter) {
+  seed <- parameter_list[["seed"]]
+  if (is.null(seed) || length(seed) == 0) return(invisible(NULL))
+  seed <- as.numeric(seed) + as.numeric(counter)
+  set.seed(seed)
+  invisible(seed)
+}
+
+#' @title Read the mask files belonging to a data file
+#' @description
+#' The mask files sit next to the data file: data_XX.tsv ->
+#' data_XX_mask.tsv and data_XX_mask_description.tsv.
+#' @param datapath Path to the data file (data_XX.tsv).
+#' @param description If TRUE, also reads the mask description.
+#' @return list(mask = data.frame, mask_description = data.frame or NULL).
+read_mask_files <- function(datapath, description = TRUE) {
+  mask <- read_tsv_pd(sub("\\.tsv$", "_mask.tsv", datapath))
+  mask_description <- NULL
+  if (description) {
+    mask_description <- read_tsv_pd(sub("\\.tsv$", "_mask_description.tsv", datapath),
+                                    id_label = "filter")
+  }
+  list(mask = mask, mask_description = mask_description)
+}
+
+#' @title Write the outputs of a module step
+#' @description
+#' Writes data_XX.tsv and data_XX_mask.tsv to \code{outpath}, plus
+#' data_XX_mask_description.tsv if a mask description is given and one
+#' data_XX_<suffix>.tsv per entry of \code{extra}.
+#' @param outpath Output directory.
+#' @param counter Step counter (numeric or a string such as "04").
+#' @param data_df Processed data.
+#' @param mask Mask to write.
+#' @param mask_description Mask description to write, or NULL to skip it.
+#' @param extra Named list of additional data frames, names are file suffixes
+#'   (e.g. list(unlog = df) -> data_XX_unlog.tsv). An entry with an
+#'   "index_name" attribute is written with that index name, otherwise with
+#'   \code{data_index_name}.
+#' @param index_name Index name of the input data (e.g. "Precursor.Id"), used
+#'   for the mask. The mask description always gets "filter" (as in Python).
+#' @param data_index_name Index name of the output data; differs from
+#'   \code{index_name} only if the module changes the feature level
+#'   (summarisation).
+#' @return Invisibly NULL.
+write_module_outputs <- function(outpath, counter, data_df, mask,
+                                 mask_description = NULL, extra = list(),
+                                 index_name = NULL,
+                                 data_index_name = index_name) {
+  out_file <- function(suffix = "") {
+    file.path(outpath, sprintf("data_%02d%s.tsv", as.numeric(counter), suffix))
+  }
+  write_tsv_pd(data_df, out_file(), index_name = data_index_name)
+  for (suffix in names(extra)) {
+    extra_index_name <- attr(extra[[suffix]], "index_name")
+    if (is.null(extra_index_name)) extra_index_name <- data_index_name
+    write_tsv_pd(extra[[suffix]], out_file(paste0("_", suffix)),
+                 index_name = extra_index_name)
+  }
+  write_tsv_pd(mask, out_file("_mask"), index_name = index_name)
+  if (!is.null(mask_description)) {
+    write_tsv_pd(mask_description, out_file("_mask_description"),
+                 index_name = "filter")
+  }
   invisible(NULL)
 }
 

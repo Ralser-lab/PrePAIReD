@@ -19,15 +19,21 @@ suppressPackageStartupMessages({
 
 
 script_path <- (function() {
+    # 1) loaded via source(): take the innermost source() frame, i.e. this file
+    #    (also works when source() is called from another script or a function)
+    for (i in rev(seq_len(sys.nframe()))) {
+        ofile <- sys.frame(i)$ofile
+        if (!is.null(ofile)) {
+            # source(..., chdir = TRUE) has already changed into the file's dir
+            if (!file.exists(ofile)) ofile <- file.path(getwd(), basename(ofile))
+            return(normalizePath(ofile))
+        }
+    }
+    # 2) run via: Rscript path/to/script.R
     args <- commandArgs(trailingOnly = FALSE)
-    
-    # Rscript --file=path/to/script.R
     file_arg <- grep("^--file=", args, value = TRUE)
-    if (length(file_arg)) return(normalizePath(sub("^--file=", "", file_arg)))
-    
-    if (!is.null(sys.frames()[[1]]$ofile)) return(normalizePath(sys.frames()[[1]]$ofile))
-    
-    stop("Can't determine script path. Run via: Rscript --vanilla path/to/script.R")
+    if (length(file_arg)) return(normalizePath(sub("^--file=", "", file_arg[1])))
+    stop("Can't determine script path. Run via: Rscript --vanilla path/to/script.R or source() the file.")
 })()
 
 script_dir <- dirname(script_path)
@@ -227,33 +233,35 @@ normalize <- function(data,
 
 
 
-#' @title Main function
-#' 
-#' @description 
-#' Parses input from the wrapper, runs normalization and writes output
-#' 
-#' 
-main <- function() {
-  # Parse input with functions defined in helper_functions_R.R
-  parser <- make_parser()
-  args   <- parse_args(parser, args = commandArgs(trailingOnly = TRUE))
-  validate_opts(args)
-  
+#' @title Function for normalising data files in R
+#'
+#' @description
+#' Reads a quantitative data table and a parameter JSON file, normalises the data
+#' with \code{normalize()} (wrapped in logging) and writes data, mask and
+#' mask_description (passed through unchanged) to \code{outpath}.
+#' Can be called directly after \code{source()}-ing this file.
+#'
+#' @param datapath Path to the input data file (data_XX.tsv); mask and
+#'   mask_description are expected next to it (data_XX_mask.tsv,
+#'   data_XX_mask_description.tsv).
+#' @param parampath Path to a JSON parameter file.
+#' @param outpath Output directory where results will be written.
+#' @param log_file Path to a file where logs will be written.
+#' @param counter Step of the preprocessing pipeline currently run.
+normalise <- function(datapath, parampath, outpath, log_file, counter) {
+
   # Read parameters
-  parameter_list <- read_JSON(args$params)
-  
+  parameter_list <- read_JSON(parampath)
+
   # Set seed
-  if (!is.null(parameter_list[["seed"]])) {
-    set.seed(parameter_list[["seed"]] + as.numeric(args$counter))
-  }
-  
+  set_module_seed(parameter_list, counter)
+
   # Load data
-  DM_df <- read_tsv_pd(args$data)
+  DM_df <- read_tsv_pd(datapath)
 
   # Load mask and mask description
-  mask <- read_tsv_pd(sub("\\.tsv$", "_mask.tsv", args$data))
-  mask_description <- read_tsv_pd(sub("\\.tsv$", "_mask_description.tsv", args$data), id_label = "filter")
-  
+  masks <- read_mask_files(datapath)
+
   # Call normalize() with logging
   normalized_df <- run_with_logging(
     function() normalize(
@@ -261,19 +269,37 @@ main <- function() {
       method = parameter_list[["normalization_method"]],
       params = parameter_list
     ),
-    args$log
+    log_file
   )
-  
-  # Write output - the mask 
-  normalized_df <- as.data.frame(normalized_df)
-  output_file <- file.path(args$out, sprintf("data_%02d.tsv", as.numeric(args$counter)))
-  output_file_mask <- file.path(args$out, sprintf("data_%02d_mask.tsv", as.numeric(args$counter)))
-  output_file_mask_description <- file.path(args$out, sprintf("data_%02d_mask_description.tsv", as.numeric(args$counter)))
-  
-  write_tsv_pd(normalized_df, output_file)
-  write_tsv_pd(mask, output_file_mask)
-  write_tsv_pd(mask_description, output_file_mask_description)
 
+  # Write output - mask and mask description are passed through unchanged
+  normalized_df <- as.data.frame(normalized_df)
+  write_module_outputs(outpath, counter, normalized_df,
+                       mask = masks$mask,
+                       mask_description = masks$mask_description,
+                       index_name = attr(DM_df, "index_name"))
+
+  return(NULL)
+}
+
+
+#' @title Main function
+#'
+#' @description
+#' Parses input from the wrapper and calls normalise()
+#'
+#'
+main <- function() {
+  # Parse input with functions defined in helper_functions_R.R
+  parser <- make_parser()
+  args   <- parse_args(parser, args = commandArgs(trailingOnly = TRUE))
+  validate_opts(args)
+
+  normalise(datapath  = args$data,
+            parampath = args$params,
+            outpath   = args$out,
+            log_file  = args$log,
+            counter   = args$counter)
 }
 
 if (sys.nframe() == 0) main()

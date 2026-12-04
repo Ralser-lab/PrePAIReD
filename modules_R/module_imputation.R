@@ -12,13 +12,21 @@ suppressPackageStartupMessages({
 
 # Pipeline-safe helper sourcing 
 script_path <- (function() {
+    # 1) loaded via source(): take the innermost source() frame, i.e. this file
+    #    (also works when source() is called from another script or a function)
+    for (i in rev(seq_len(sys.nframe()))) {
+        ofile <- sys.frame(i)$ofile
+        if (!is.null(ofile)) {
+            # source(..., chdir = TRUE) has already changed into the file's dir
+            if (!file.exists(ofile)) ofile <- file.path(getwd(), basename(ofile))
+            return(normalizePath(ofile))
+        }
+    }
+    # 2) run via: Rscript path/to/script.R
     args <- commandArgs(trailingOnly = FALSE)
-    
     file_arg <- grep("^--file=", args, value = TRUE)
-    if (length(file_arg)) return(normalizePath(sub("^--file=", "", file_arg)))
-    if (!is.null(sys.frames()[[1]]$ofile)) return(normalizePath(sys.frames()[[1]]$ofile))
-    
-    stop("Can't determine script path. Run via: Rscript --vanilla path/to/script.R")
+    if (length(file_arg)) return(normalizePath(sub("^--file=", "", file_arg[1])))
+    stop("Can't determine script path. Run via: Rscript --vanilla path/to/script.R or source() the file.")
 })()
 
 script_dir <- dirname(script_path)
@@ -43,18 +51,14 @@ source(file.path(script_dir, "helper_functions_R.R"))
 #' @param counter Step of the preprocessing pipeline currently run.
 impute <- function(datapath, parampath, outpath, log_file, counter){
     
-    ## build input paths robustly (no dependence on trailing "/")
-    in_data_file <- datapath
-    in_mask_file <- sub("\\.tsv$", "_mask.tsv", datapath)
-    in_mask_desc_file <- sub("\\.tsv$", "_mask_description.tsv", datapath)
-    
     ## read in data
-    quant_df <- read_tsv_pd(in_data_file)
-    
+    quant_df <- read_tsv_pd(datapath)
+    index_name <- attr(quant_df, "index_name")
+
     parameter_list <- read_JSON(parampath)
-    
+
     ## setting seed
-    set.seed(parameter_list[["seed"]] + counter)
+    set_module_seed(parameter_list, counter)
     
     ## call imputation function
     main_impute <- switch(
@@ -69,8 +73,8 @@ impute <- function(datapath, parampath, outpath, log_file, counter){
     imputed_df <- run_with_logging(main_impute, log_file)
     
     ## load mask + mask_description
-    mask <- read_tsv_pd(in_mask_file)
-    mask_description <- read_tsv_pd(in_mask_desc_file, id_label = "filter")
+    masks <- read_mask_files(datapath)
+    mask <- masks$mask
     
     ## add 0.99 to the mask for every cell that was imputed
     ### positions that were imputed
@@ -88,19 +92,11 @@ impute <- function(datapath, parampath, outpath, log_file, counter){
     mask[r_ok, c_ok] <- mask[r_ok, c_ok] +
         0.99 * imp[r[r_ok], c[c_ok], drop = FALSE]
     
-    ## write outputs
-    out_data_file <- file.path(outpath, sprintf("data_%02d.tsv", 
-                                                as.numeric(counter)))
-    out_mask_file <- file.path(outpath, sprintf("data_%02d_mask.tsv", 
-                                                as.numeric(counter)))
-    out_mask_desc_file <- file.path(outpath, 
-                                    sprintf("data_%02d_mask_description.tsv", 
-                                            as.numeric(counter)))
-    
-    ## write imputed data.frame into .tsv file
-    write_tsv_pd(imputed_df, out_data_file)
-    write_tsv_pd(mask, out_mask_file)
-    write_tsv_pd(mask_description, out_mask_desc_file)
+    ## write imputed data, updated mask and unchanged mask_description
+    write_module_outputs(outpath, counter, imputed_df,
+                         mask = mask,
+                         mask_description = masks$mask_description,
+                         index_name = index_name)
     
     return(NULL)
 }

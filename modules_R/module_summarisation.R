@@ -11,13 +11,21 @@ suppressPackageStartupMessages({
 
 # Pipeline-safe helper sourcing
 script_path <- (function() {
+    # 1) loaded via source(): take the innermost source() frame, i.e. this file
+    #    (also works when source() is called from another script or a function)
+    for (i in rev(seq_len(sys.nframe()))) {
+        ofile <- sys.frame(i)$ofile
+        if (!is.null(ofile)) {
+            # source(..., chdir = TRUE) has already changed into the file's dir
+            if (!file.exists(ofile)) ofile <- file.path(getwd(), basename(ofile))
+            return(normalizePath(ofile))
+        }
+    }
+    # 2) run via: Rscript path/to/script.R
     args <- commandArgs(trailingOnly = FALSE)
-    
     file_arg <- grep("^--file=", args, value = TRUE)
-    if (length(file_arg)) return(normalizePath(sub("^--file=", "", file_arg)))
-    if (!is.null(sys.frames()[[1]]$ofile)) return(normalizePath(sys.frames()[[1]]$ofile))
-    
-    stop("Can't determine script path. Run via: Rscript --vanilla path/to/script.R")
+    if (length(file_arg)) return(normalizePath(sub("^--file=", "", file_arg[1])))
+    stop("Can't determine script path. Run via: Rscript --vanilla path/to/script.R or source() the file.")
 })()
 
 script_dir <- dirname(script_path)
@@ -39,20 +47,16 @@ source(file.path(script_dir, "helper_functions_R.R"))
 #' @param counter Step of the preprocessing pipeline currently run.
 summarize <- function(datapath, parampath, outpath, idmappath, log_file, counter){
     
-    ## build input paths robustly (no dependence on trailing "/")
-    in_data_file <- datapath
-    in_mask_file <- sub("\\.tsv$", "_mask.tsv", datapath)
-    in_mask_desc_file <- sub("\\.tsv$", "_mask_description.tsv", datapath)
-    
     ## read in data
-    quant_df <- read_tsv_pd(in_data_file)
+    quant_df <- read_tsv_pd(datapath)
+    index_name <- attr(quant_df, "index_name")
 
     parameter_list <- read_JSON(parampath)
 
     mapping_df <- read_tsv_pd(idmappath, row_names = FALSE)
     
     ## setting seed
-    set.seed(parameter_list[["seed"]] + counter)
+    set_module_seed(parameter_list, counter)
     
     ## check if feature and protein columns are in mapping df
     if(!(parameter_list[["feature_col"]] %in% colnames(mapping_df) &
@@ -86,29 +90,19 @@ summarize <- function(datapath, parampath, outpath, idmappath, log_file, counter
     protein_df[!is.finite(as.matrix(protein_df))] <- NA
     
     ## load mask + mask_description to save unchanged
-    mask <- read_tsv_pd(in_mask_file)
-    mask_description <- read_tsv_pd(in_mask_desc_file, id_label = "filter")
-    
-    ## write outputs
-    out_data_file <- file.path(outpath,
-                               sprintf("data_%02d.tsv", as.numeric(counter)))
-    out_data_file_precursors_unlog <- file.path(outpath,
-                                                sprintf("data_%02d_precursors_unlog.tsv",
-                                                        as.numeric(counter)))
-    out_data_file_unlog <- file.path(outpath,
-                                     sprintf("data_%02d_unlog.tsv",
-                                             as.numeric(counter)))
-    out_mask_file <- file.path(outpath, sprintf("data_%02d_mask.tsv", 
-                                                as.numeric(counter)))
-    out_mask_desc_file <- file.path(outpath, 
-                                    sprintf("data_%02d_mask_description.tsv", 
-                                            as.numeric(counter)))
-    
-    write_tsv_pd(protein_df, out_data_file)
-    write_tsv_pd(2^quant_df, out_data_file_precursors_unlog)
-    write_tsv_pd(2^protein_df, out_data_file_unlog)
-    write_tsv_pd(mask, out_mask_file)
-    write_tsv_pd(mask_description, out_mask_desc_file)
+    masks <- read_mask_files(datapath)
+
+    ## write outputs (plus unlogged precursor and protein data); protein
+    ## tables get the protein column as index name, the mask and the
+    ## precursor table keep the index name of the input
+    write_module_outputs(outpath, counter, protein_df,
+                         mask = masks$mask,
+                         mask_description = masks$mask_description,
+                         extra = list(precursors_unlog = structure(2^quant_df,
+                                                                   index_name = index_name),
+                                      unlog = 2^protein_df),
+                         index_name = index_name,
+                         data_index_name = parameter_list[["protein_col"]])
     
     return(NULL)
 }
