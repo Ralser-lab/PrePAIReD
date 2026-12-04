@@ -162,7 +162,7 @@ def topN_summarization(data_df, id_mapping_df, filter_mask, module_output, top_n
     data_df = helper.unlog_transform(log_df).replace(np.nan,0)
     id_mapping_df_c = id_mapping_df.copy()
 
-    module_output += time.strftime("%Y-%m-%d%t%H:%M:%S")+"\tSummarizing precursor quantities to Protein.Group intensities using own method...\n"
+    module_output += time.strftime("%Y-%m-%d%t%H:%M:%S")+"\tSummarizing precursor quantities to "+protein_col+" intensities using own method...\n"
     module_output += "\t\t\t\t- summarize top "+str(top_n_peptides)+" precursors by their "+pooling+"\n"
     module_output += "\t\t\t\t- for the summarization precursors were selected by high abundance, correlation and low number of imputed values with following weights: "+", ".join([str(x) for x in weights])+"\n"
 
@@ -272,7 +272,7 @@ def topN_summarization(data_df, id_mapping_df, filter_mask, module_output, top_n
     if pooling!="aligned":
         # linear protein intensities to log2, 0 (no intensity) as missing value
         pg_profiles_df = np.log2(pg_profiles_df.where(pg_profiles_df>0))
-    pg_profiles_df.index.name="Protein.Group"
+    pg_profiles_df.index.name=protein_col
 
     return(pg_profiles_df,id_mapping_df_c,module_output)
 
@@ -443,8 +443,9 @@ def precursor_sum(data_df, id_mapping_df, module_output, seq_col="Precursor.Id",
     data_prot_df = data_prot_df.groupby(by="index",level=0).sum()
     # back to log2, 0 (no observed precursor) as missing value
     data_prot_df = np.log2(data_prot_df.where(data_prot_df>0))
+    data_prot_df.index.name = protein_col
 
-    module_output += "\n"+time.strftime("%Y-%m-%d%t%H:%M:%S")+"\tProteins summarized to Precursors as sum of Precursor intensities.\n"
+    module_output += "\n"+time.strftime("%Y-%m-%d%t%H:%M:%S")+"\tPrecursors summarized to "+protein_col+" as sum of precursor intensities.\n"
 
     return(data_prot_df, module_output)
 
