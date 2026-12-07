@@ -3291,13 +3291,13 @@ if __name__ == "__main__":
         key_figure = "F04"
         if dict_config_setup[step][key_figure]["plot_pca"] == "1":
             if "CORRECTION" in step:
-                if parameters_dict["correct_method"] in ["LIMMA_R","COMBAT_R","HARMONY_R","harmony","combat"]:
+                if str(parameters_dict["correct_method"]).lower() in ["limma","limma_r","combat_r","harmony","combat"]:
                     try:
                         dict_config_setup[step][key_figure]["column_color"] = parameters_dict["batch_cols_meta"][0]
                         addition = " "+parameters_dict["batch_cols_meta"][0]+"."
+                        dict_config_setup[step][key_figure]["continuous"] = "False"
                     except:
                         print("batch_cols_meta not defined.")
-                    dict_config_setup[step][key_figure]["continuous"] = "False"
                 elif parameters_dict["correct_method"] in ["adjust_confounders","adjust_confounders_batchwise"]:
                     try:
                         dict_config_setup[step][key_figure]["column_color"] = parameters_dict["adjust_cols"][0]
@@ -3309,7 +3309,16 @@ if __name__ == "__main__":
                             dict_config_setup[step][key_figure]["continuous"] = "False"
                     except:
                         print("adjust_cols not defined.")
-                dict_config_setup[step][key_figure]["coloring_property"] = None
+                if "column_color" in dict_config_setup[step][key_figure]:
+                    dict_config_setup[step][key_figure]["coloring_property"] = None
+                else:
+                    # unknown method or no batch/adjust column: color by missingness as in the other steps
+                    print("No batch/adjust column for correct_method '"+str(parameters_dict["correct_method"])+"'. PCA colored by Missingness.")
+                    dict_config_setup[step][key_figure]["column_color"] = None
+                    dict_config_setup[step][key_figure]["coloring_property"] = "Missingness"
+                    dict_config_setup[step][key_figure]["continuous"] = "True"
+                    dict_config_setup[step][key_figure]["use_metadata_coloring"] = "False"
+                    addition = " Missingness."
             elif "SUMMARISATION" in step:
                 dict_config_setup[step][key_figure]["column_color"] = parameters_dict_general["sample_type_column"]
                 addition = " "+str(parameters_dict["sample_type_column"])+"."
