@@ -71,6 +71,14 @@ def normalize_quantile_ranked(df):
     Apply quantile normalization (rank ordered quantile normalization).
     Very similiar to uniform distribution.
 
+    Every sample gets the same distribution of values: the mean of the sorted
+    values of all samples (reference). Missing values stay missing. Samples can
+    have different numbers of measured values, so positions are compared as
+    quantiles (rank scaled to 0..1) and the reference is linearly interpolated,
+    as in limma::normalizeQuantiles. Tied values get the reference value at
+    their average rank. Without missing values and ties this is the classical
+    rank-based quantile normalization.
+
     Parameters:
     -----------
     df : pandas.DataFrame
@@ -81,22 +89,36 @@ def normalize_quantile_ranked(df):
     --------
     adj_df : pandas.DataFrame
         A DataFrame with rows representing precursors and columns representing 
-        samples.
+        samples (same order as df, missing values kept).
 
     Author: SB
     """
+    values = df.to_numpy(dtype=float)
+    observed = ~np.isnan(values)
+    n_obs = observed.sum(axis=0)
+    grid = np.linspace(0, 1, values.shape[0])
 
-    # Rank the values 
-    rank_df = df.rank(method="average")
-    
-    # Compute the average ranked value across all samples
-    sorted_mean_df = df.stack().groupby(rank_df.stack().astype(int)).mean()
-    
-    # Replace the ranked values with the average ranked values
-    adj_df = rank_df.stack().astype(int).map(sorted_mean_df).unstack()
-    
+    def quantile_positions(n):
+        # quantile position of the 1st..n-th sorted value (one value: median)
+        return np.linspace(0, 1, n) if n > 1 else np.array([0.5])
+
+    # reference distribution: mean over samples of the sorted values,
+    # each sample interpolated to a common grid of quantiles
+    sorted_on_grid = [np.interp(grid, quantile_positions(n), np.sort(values[observed[:, j], j]))
+                      for j, n in enumerate(n_obs) if n > 0]
+    reference = np.mean(sorted_on_grid, axis=0)
+
+    # replace every measured value by the reference at its quantile position
+    ranks = df.rank(method="average").to_numpy()
+    adj = np.full_like(values, np.nan)
+    for j, n in enumerate(n_obs):
+        if n == 0:
+            continue
+        position = (ranks[observed[:, j], j] - 1) / (n - 1) if n > 1 else 0.5
+        adj[observed[:, j], j] = np.interp(position, grid, reference)
+
     # Return the normalized dataframe
-    return adj_df
+    return pd.DataFrame(adj, index=df.index, columns=df.columns)
 
 ## Median Scaling    
 def normalize_median_scaling(df, out_dir_fp, module_output, normalization_on_intersecting_precs=True, nan_intersect_thresh=0.8, exclude_outlier_nfs=False, rel_threshold=1, on_mad=True, min_nf=-1, max_nf=1, axis:int=0):
