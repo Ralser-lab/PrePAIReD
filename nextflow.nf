@@ -25,6 +25,18 @@ Map parseKeyValueFile(String path) {
     return m
 }
 
+/*
+ * EXTRA_INPUT_FILES = "/PATH/TO/FileA";"/PATH/TO/FileB"
+ * -> ['/PATH/TO/FileA', '/PATH/TO/FileB'] (quotes and blanks removed).
+ * parseKeyValueFile already strips the outermost quotes of the value.
+ */
+List splitFileList(String value) {
+    if( !value ) return []
+    return value.tokenize(';')
+        .collect { it.trim().replaceAll(/^["']+|["']+$/, '').trim() }
+        .findAll { it }
+}
+
 String resolveLaunch(String p) {
     def f = new File(p)
     return f.isAbsolute() ? f.absolutePath : new File(launchDir.toString(), p).absolutePath
@@ -432,6 +444,7 @@ process INIT_PARAMS {
           path(params_txt),
           path(original_data),
           path(meta_file),
+          path(extra_input_dir, stageAs: 'extra_input_files'),
           val(container_mounts)
 
     output:
@@ -615,6 +628,7 @@ process RUN_ALL_MODULES {
           path(prev_report),
           path(doc_tsv),
           path(paramdir),
+          path(extra_input_dir, stageAs: 'extra_input_files'),
           val(imputation_procedures_input),
           val(container_mounts)
 
@@ -703,6 +717,24 @@ EOF_STEPS
         if [ -s covariate_associations.tsv ]; then
             cp -f covariate_associations.tsv "\$publish_step/" || true
         fi
+
+        # Occasional result files of single modules: published only in the
+        # folder of the step that wrote or changed them (newer than the step
+        # start marker), so later step folders do not carry copies. Empty
+        # files are not published. They stay in the task folder, in case a
+        # later module reads them.
+        for extra_out in \
+            Normalization_factors_trim.tsv \
+            "data_\${counter_value}_precursors_unlog.tsv" \
+            "data_\${counter_value}_unlog.tsv" \
+            filtered_samples.tsv \
+            imputation_mask.tsv \
+            intensity_dependent_missingness_estimation_decision_boundaries.tsv \
+            intensity_dependent_missingness_estimation_plot_data.tsv; do
+            if [ -s "\$extra_out" ] && [ "\$extra_out" -nt "\$BASE/.step_start" ]; then
+                cp -f "\$extra_out" "\$publish_step/" || true
+            fi
+        done
 
         case "\$publish_step" in
             *IMPUTATION*)
@@ -848,6 +880,13 @@ EOF_STEPS
 
         # Remove marker files from the previous module.
         rm -f MOD.ok MOD.fail
+
+        # Start of this step: files written or changed after this marker
+        # belong to this step (used for the occasional result files in
+        # publish_current_step). The pause keeps the times distinguishable
+        # on file systems that store whole seconds only.
+        touch "\$BASE/.step_start"
+        sleep 1
         rm -f QA.ok QA.fail QA.skip
         rm -f REP.ok REP.fail
 
@@ -1461,6 +1500,26 @@ workflow {
     imputationProceduresFile = IMPUTATION_PROCEDURES_ABS ?
         mustExist(IMPUTATION_PROCEDURES_ABS, 'imputation_procedures.tsv') : null
 
+    // EXTRA_INPUT_FILES: all other input files that parameters refer to
+    // (e.g. an exclusion list), written by parameter_generation.py --docker as
+    // "/PATH/TO/FileA";"/PATH/TO/FileB". They are copied into
+    // WORKING_PATH/extra_input_files/ (see below), which Initialize.py and the
+    // modules see as extra_input_files/ in their working directory, so
+    // Parameters.txt refers to them as extra_input_files/FileA.
+    // Relative paths resolve from WORKING_PATH. Empty or missing line: the
+    // folder is still created (empty).
+    def extraInputFiles = splitFileList(cfgData.get('EXTRA_INPUT_FILES')?.toString()?.trim() ?: '')
+        .collect { p -> new File(resolveFrom(WORKDIR_ABS, p)) }
+    extraInputFiles.each { f ->
+        if( !f.isFile() ) die("EXTRA_INPUT_FILES: file not found (or not a file): ${f.absolutePath}")
+    }
+    def extraInputNames = extraInputFiles.collect { it.name }
+    def extraInputDuplicates = extraInputNames.findAll { n -> extraInputNames.count(n) > 1 }.unique()
+    if( extraInputDuplicates ) {
+        die("EXTRA_INPUT_FILES: several files have the same name (${extraInputDuplicates.join(', ')}); " +
+            "they would overwrite each other in extra_input_files/. Rename them.")
+    }
+
     cfgFile = mustExist(CONFIG_TXT_ABS, 'Config.txt')
 
     lines = cfgFile.readLines()
@@ -1690,12 +1749,35 @@ workflow {
         'Initialization'        : new File("${projectDir}/Initialization")
     ].each { label, f -> materialize(f, label, cloudStats) }
 
+    extraInputFiles.each { f -> materialize(f, 'EXTRA_INPUT_FILES', cloudStats) }
+
     println "Inputs checked    : ${cloudStats.files} files, ${cloudStats.bytes.intdiv(1048576)} MB"
     if( cloudStats.slow ) {
         println "[CLOUD] Downloaded / slow-read files (were likely online-only):"
         cloudStats.slow.each { println "[CLOUD]   ${it}" }
     }
 
+
+    // Fill WORKING_PATH/extra_input_files/ with the EXTRA_INPUT_FILES of THIS
+    // run (the files are small). The folder is managed by the pipeline: files
+    // left from an earlier run are replaced. All files are read first, so a
+    // source that already lies inside the folder is not lost.
+    EXTRA_INPUT_DIR = new File(WORKDIR_ABS, 'extra_input_files')
+    try {
+        def extraContents = extraInputFiles.collect { f -> [name: f.name, bytes: f.bytes, mtime: f.lastModified()] }
+        EXTRA_INPUT_DIR.mkdirs()
+        if( !EXTRA_INPUT_DIR.isDirectory() ) die("Could not create ${EXTRA_INPUT_DIR}")
+        EXTRA_INPUT_DIR.listFiles()?.each { old -> if( old.isFile() ) old.delete() }
+        extraContents.each { c ->
+            def dst = new File(EXTRA_INPUT_DIR, c.name.toString())
+            dst.bytes = c.bytes
+            dst.setLastModified(c.mtime as long)
+        }
+    }
+    catch( Exception e ) {
+        die("Could not prepare ${EXTRA_INPUT_DIR} for EXTRA_INPUT_FILES: ${e.message}")
+    }
+    println "Extra input files : ${extraInputNames ? extraInputNames.join(', ') : 'none'} (in ${EXTRA_INPUT_DIR})"
 
     stepsResolved = []
 
@@ -1821,7 +1903,8 @@ workflow {
         envLine('Image', imageName),
         envLine('Image ID', imageId ?: 'unknown (image not found locally)'),
         envLine('Original data', ORIGINALDATA_ABS),
-        envLine('Metadata', HAS_METADATA ? METADATA_ABS : 'none given (generated from the data)')
+        envLine('Metadata', HAS_METADATA ? METADATA_ABS : 'none given (generated from the data)'),
+        envLine('Extra input files', extraInputFiles ? extraInputFiles.collect { it.absolutePath }.join('; ') : 'none')
     ] + dataChecksums
 
     def headerLines = [
@@ -1897,6 +1980,7 @@ workflow {
                 file("${WORKDIR_ABS}/Parameters.txt"),
                 file(original_data.absolutePath),
                 file(metaFile.absolutePath),
+                file(EXTRA_INPUT_DIR.absolutePath),
                 CONTAINER_MOUNTS
             )
         }
@@ -1921,6 +2005,7 @@ workflow {
             file(reportSeed.absolutePath),
             file(methodDoc.absolutePath),
             paramdir,
+            file(EXTRA_INPUT_DIR.absolutePath),
             IMPUTATION_PROCEDURES_ABS ?: '',
             CONTAINER_MOUNTS
         )
@@ -1954,6 +2039,7 @@ workflow {
                     new File(WORKDIR_ABS, 'env_log.txt'),
                     new File(WORKDIR_ABS, 'env_log.pdf'),
                     new File(WORKDIR_ABS, 'Parameter_Files'),
+                    new File(WORKDIR_ABS, 'extra_input_files'),
                     new File(WORKDIR_ABS, 'logfile_setup.txt'),
                     new File(WORKDIR_ABS, 'report.pdf'),
                     new File(params.outdir.toString(), 'nextflow_trace.txt')
@@ -1995,6 +2081,11 @@ workflow {
             '-not', '-path', "${nfMetaDir}/*",
             // Keep the run history complete, even an empty settings file.
             '-not', '-path', "${new File(workdirAbs2, 'run_history').absolutePath}/*",
+            // Never touch Nextflow folders of earlier runs started in WORKING_PATH,
+            // nor the (possibly empty) extra input files.
+            '-not', '-path', "${new File(workdirAbs2, 'work').absolutePath}/*",
+            '-not', '-path', "${new File(workdirAbs2, '.nextflow').absolutePath}/*",
+            '-not', '-path', "${new File(workdirAbs2, 'extra_input_files').absolutePath}/*",
             '-print', '-delete'
         ])
 
