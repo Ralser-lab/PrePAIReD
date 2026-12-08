@@ -377,9 +377,12 @@ WORKING_PATH = "/PATH/TO/WORKDIR"
 ORIGINALDATA = "/PATH/TO/RESEARCH_ENGINE/OUTPUT/diann.tsv"
 METADATA     = "/PATH/TO/METADATA/Metadata.tsv"
 IMPUTATION_PROCEDURES = "/PATH/TO/imputation_procedures.tsv"
+EXTRA_INPUT_FILES = "/PATH/TO/FileA";"/PATH/TO/FileB"    
 ```
 
 `IMPUTATION_PROCEDURES` is optional: give it to use a prepared imputation procedures file; leave the line out to let the imputation step generate one.
+
+`EXTRA_INPUT_FILES` lists all other input files that parameters refer to (absolute paths, each in quotes, separated by `;`). It is filled automatically by `parameter_generation.py --docker`. The pipeline copies these files into a folder `extra_input_files/`, so in `Parameters.txt` they are referenced as `extra_input_files/FileA` and `extra_input_files/FileB`. If the line is empty, the folder is created empty.
 
 Make sure:
 
