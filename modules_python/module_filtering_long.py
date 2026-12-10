@@ -18,7 +18,6 @@ functions:
     - generate_id_mapping: Generates mapping for precursors to proteins to additional data
     - name_unknown_proteins: replaces NaN in id_mapping_df[protein_col], i.e. renames missing protein origins.
     - create_peptide_ids: strips precursors from charge state to create peptide ids.
-    - clean_mask_description_df: removes filters which were not applied from mask_description_df
     (- create_profiles: converts (filtered) DIA-NN output report.tsv to wide-format profiles with IDs as rows and samples as columns (as specified by metadata) => Can be optimised in runtime)
     
 
@@ -87,9 +86,6 @@ def read_input(filename,file_columns_list=None):
 
     """
         
-    #filesize = os.path.getsize(filename)
-    #ram=psutil.virtual_memory()
-    #if filesize<ram.available:
     #read parquet file
     if "parquet" in filename.split("."):
          file = pd.read_parquet(filename, columns=file_columns_list, engine="pyarrow")
@@ -233,8 +229,8 @@ def select_filtering_columns(filters_dict,values_col="Precursor.Quantity",input_
             "value": 0,
             "dtype": float}
         })
-        
-        return(filtering_operation_dict)
+
+    return(filtering_operation_dict)
 
 
 
@@ -245,51 +241,6 @@ def select_filtering_columns(filters_dict,values_col="Precursor.Quantity",input_
 ##############################################################################
 # FILTERING
 ##############################################################################
-
-# DEPRECATED
-'''
-def exclude_runs_not_in_metadata(input_df, metadata_df=None, input_filename_column="File.Name", metadata_filename_col="filename"):
-    """
-    Trims input_df (input_df[diann_sample_column]) to same samples present in metadata_df[filename_col].
-    
-    author: BZ
-    
-    Parameters
-    ----------
-    input_df : pd.DataFrame
-        E.g. DIA-NN output report.tsv, long format.
-    metadata_df : pd.DataFrame
-        Metadata mapping File.Name to shorter run names. The default is None. 
-    input_filename_column : str, optional
-        name of the sample names in the DIA-NN run to match with metadata, either "Run" or "File.Name". The default is "File.Name".
-    metadata_filename_col : str
-        name of the column in metadata_df specifying filenames (including path) as in DIA-NN report.tsv. The default is "filename".
-    
-    Returns
-    -------
-    input_df : pd.DataFrame
-        filtered DIA-NN output report.tsv.
-    log : str
-        string containing messages for report log.
-        
-    """
-
-    log = ""
-    len_input_df_before = len(input_df)
-    #Exclude runs from input_df not present in metadata
-    if metadata_df is not None:
-        intersect_files = input_df[input_filename_column].isin(metadata_df[metadata_filename_col])
-        if intersect_files.sum() == 0:
-            intersect_files = input_df[input_filename_column].isin(metadata_df.index)
-        if intersect_files.sum() == 0:
-            log += "\t\t\t\t###WARNING###: No overlap between samples in metadata and DIA-NN report. Please check whether filename_col is defined correctly.\n\t\t\t\t\t\tReturning not filtered input.\n"
-            #sys.exit("###ERROR###: No overlap between samples in metadata and DIA-NN report. please check whether filename_col is defined correctly.")
-            return([input_df,log])
-        input_df = input_df[intersect_files]
-        if len_input_df_before > len(input_df):
-            log += "\t\t\t\t###WARNING###: Not all files in input_df are found in metadata. Analysis performed only on " + str(len(intersect_files)) + " files present in metadata.\n"
-    return([input_df, log])
-'''
 
 def exclude_runs_not_in_metadata(wide_df, metadata_df=None, metadata_filename_col="filename"): 
     """
@@ -321,7 +272,6 @@ def exclude_runs_not_in_metadata(wide_df, metadata_df=None, metadata_filename_co
             intersect_files = wide_df.columns.isin(metadata_df.index)
         if intersect_files.sum() == 0:
             log += "###ERROR###: No overlap between samples in metadata and DIA-NN report. Please check whether filename_col is defined correctly.\n\t\t\t\t\t\tReturning not filtered input.\n"
-            #sys.exit("###ERROR###: No overlap between samples in metadata and DIA-NN report. please check whether filename_col is defined correctly.")
             return wide_df,log
         missing_samples = list(wide_df.columns[~intersect_files])
         wide_df = wide_df.drop(columns=missing_samples)
@@ -364,7 +314,7 @@ def data_read_column(filename, column_name, dtype=str):
     return column, log
 
 
-def select_custom_filtering_columns(ms_filter_columns, ms_filter_operators, ms_filter_values, ms_filter_dtypes, mask_description_df=None, filtering_operation_dict={}):
+def select_custom_filtering_columns(ms_filter_columns, ms_filter_operators, ms_filter_values, ms_filter_dtypes, mask_description_df=None, filtering_operation_dict=None):
     """    
     with given custom filters dictionary, ids and values columns this function creates lists with filters for the report.
     author: OL
@@ -380,22 +330,28 @@ def select_custom_filtering_columns(ms_filter_columns, ms_filter_operators, ms_f
     ms_filter_dtypes : str
         ";"-separated string of filter dtypes.
     mask_description_df: pd.DataFrame, optional
-        mapping numbers in mask_df to filters. The default is None, calling creating_filtering_matrix() to create this variable. The default is None.
+        mapping numbers in mask_df to filters (index "filter", column "value"), e.g. from
+        helper.create_mask_description(). Not modified. The default is None, starting with an empty description.
     filtering_operation_dict : dict, optional
-        dictionary containg all filters.
-        
+        dictionary containg all filters. The default is None, starting with an empty dictionary.
+
     Returns
     -------
     filtering_operation_dict : dict
         dictionary containg all filters.
+    mask_description_df : pd.DataFrame
+        mask description with the custom filters added.
     log : str
-        log for error catching and debugging. 
+        log for error catching and debugging (###ERROR### if the lengths of the filter lists do not match).
     """
-    
+
     log = ""
+    if filtering_operation_dict is None:
+        filtering_operation_dict = {}
     if mask_description_df is None:
-        mask_description_df = pd.DataFrame(columns=["filter","value"])
-        
+        mask_description_df = pd.DataFrame(columns=["value"], dtype="float32").rename_axis("filter")
+    mask_description_df = mask_description_df.copy()
+
     offset = len(mask_description_df)
     
     filter_columns = str(ms_filter_columns).split(";")
@@ -404,19 +360,23 @@ def select_custom_filtering_columns(ms_filter_columns, ms_filter_operators, ms_f
     dtypes = str(ms_filter_dtypes).split(";")
     
     if len(filter_columns) != len(operators) or len(filter_columns) != len(values) or len(filter_columns) != len(dtypes):
-        log = "###ERROR###: length of filters, operators, values or dtypes not matching.\n"
-        return 
+        log += ("###ERROR###: length of filters, operators, values or dtypes not matching "
+                f"(ms_filter_columns: {len(filter_columns)}, ms_filter_operators: {len(operators)}, "
+                f"ms_filter_values: {len(values)}, ms_filter_dtypes: {len(dtypes)}).\n")
+        return(filtering_operation_dict, mask_description_df, log)
     else:
         for ind in range(len(filter_columns)):
-            filtering_operation_dict.update({"filter_by_"+filter_columns[ind]: {
+            filtering_operation_dict.update({"filter_by_"+filter_columns[ind].strip(): {
                 "column": filter_columns[ind].strip(),
                 "operator": operators[ind].strip(),
                 "value": values[ind].strip(),
                 "dtype": dtypes[ind].strip()}
             })
-            if filter_columns[ind].strip() not in mask_description_df["filter"].values:
-                mask_description_df = pd.concat([mask_description_df,pd.DataFrame(columns=["filter","value"],data = [[filter_columns[ind].strip(),offset+ind]])],axis=0)
-    
+            if filter_columns[ind].strip() not in mask_description_df.index:
+                mask_description_df.loc[filter_columns[ind].strip(),"value"] = offset+ind
+        mask_description_df = mask_description_df.astype("float32").sort_values(by="value")
+        mask_description_df.index.name = "filter"
+
     return(filtering_operation_dict, mask_description_df, log)
 
 
@@ -466,7 +426,8 @@ def filtering(filename, filtering_operation_dict, mask_description_df, mask_arr,
     for key,item in filtering_operation_dict.items():
         try:
             if item["column"] == "__dummy__mass__ms1__":
-                filter_arr = data_read_column(filename,item["Ms1.Profile.Corr"],dtype=float)[0]+0.5*data_read_column(filename,item["Mass.Evidence"],dtype=float)[0]
+                # combined score: Ms1.Profile.Corr + 0.5 * Mass.Evidence
+                filter_arr = data_read_column(filename,"Ms1.Profile.Corr",dtype=float)[0]+0.5*data_read_column(filename,"Mass.Evidence",dtype=float)[0]
             else:
                 filter_arr, log_ = data_read_column(filename,item["column"],dtype=item["dtype"])
                 if log_:
@@ -511,7 +472,7 @@ def filtering(filename, filtering_operation_dict, mask_description_df, mask_arr,
     return mask_arr, log
 
 
-def create_mask(mask_arr, mask_description_df, precursor_codes, precursor_labels, file_codes, file_labels, last_filter_value = 14):
+def create_mask(mask_arr, mask_description_df, precursor_codes, precursor_labels, file_codes, file_labels, keep_filters=None):
     """
     Creates mask and cleans mask description and mask_arr.
     
@@ -529,8 +490,10 @@ def create_mask(mask_arr, mask_description_df, precursor_codes, precursor_labels
         array containg the indices for the columns.
     file_labels : np.array
         array containg the labels for the columns matching file_codes.
-    last_filter_value : int
-        number of last_filter_value in default settings.
+    keep_filters : list of str, optional
+        filters (index of mask_description_df) applied in later modules, kept even if not used here.
+        "not measured" and "measured and kept" are always kept. All other filters not occurring
+        in mask_arr are removed. The default is None (no additional filters kept).
     
     Return
     ------
@@ -545,12 +508,11 @@ def create_mask(mask_arr, mask_description_df, precursor_codes, precursor_labels
     mask_df = pd.DataFrame.sparse.from_spmatrix(coo_matrix((mask_arr, (precursor_codes, file_codes))),
                                                 index = precursor_labels,
                                                 columns = file_labels).fillna(0.)
-    list_of_filters = set(mask_arr)
-    value2entry = {mask_description_df.loc[index,"value"]:index for index in mask_description_df.index}
-    mask_description_df = mask_description_df.copy()
-    for value in range(2,last_filter_value+1):
-        if np.float32(value) not in list_of_filters:
-            mask_description_df.drop(index = value2entry[np.float32(value)],inplace=True)
+    list_of_filters = set(np.float32(mask_arr))
+    keep = {"not measured","measured and kept"} | set(keep_filters or [])
+    unused = [entry for entry in mask_description_df.index
+              if entry not in keep and np.float32(mask_description_df.loc[entry,"value"]) not in list_of_filters]
+    mask_description_df = mask_description_df.drop(index = unused)
     mask_arr = mask_arr == 1
     return mask_df, mask_description_df, mask_arr
 
@@ -604,7 +566,11 @@ def long_to_wide_format(keep_arr, precursor_codes, precursor_labels, file_codes,
                                                 index = precursor_labels,
                                                 columns = file_labels)
     if metadata_filename_col != metadata_sample_col:
-        wide_df.columns = metadata_df.reset_index().set_index(metadata_filename_col,drop=False).loc[wide_df.columns,metadata_sample_col]
+        # runs not in the metadata keep their file name and are removed with a
+        # ###WARNING### by exclude_runs_not_in_metadata() in main()
+        file_to_sample = metadata_df.reset_index().drop_duplicates(metadata_filename_col)\
+                                    .set_index(metadata_filename_col)[metadata_sample_col]
+        wide_df.columns = [file_to_sample.get(run, run) for run in wide_df.columns]
         wide_df.sort_index(inplace=True,axis=1)
     
     return wide_df
@@ -777,260 +743,6 @@ def create_peptide_ids(precursors):
     return [re.sub(r"\d+$","",x) for x in precursors]
 
 
-def clean_mask_description_df(mask_description_df,filters_dict):
-    """
-    removes filters which were not applied from mask_description_df.
-    author: BZ
-
-    Parameters
-    ----------
-    mask_description_df: pd.DataFrame.
-        mapping numbers in filtering mask to filters.
-    filters_dict : dict
-        dictionary containing the used filters and filtering parameters.
-
-    Returns
-    -------
-    mask_description_df: pd.DataFrame.
-        mapping numbers in mask to filters.
-        
-    """
-    if not filters_dict["filter_proteotypic"]:
-        mask_description_df.drop("Proteotypic",axis=0,inplace=True)
-    if not filters_dict["filter_by_qvalue"]:
-        mask_description_df.drop("Q.Value",axis=0,inplace=True)
-    if not filters_dict["filter_by_global_qvalue"]:
-        mask_description_df.drop("Global.Q.Value",axis=0,inplace=True)
-    if not filters_dict["filter_by_gg_qvalue"]:
-        mask_description_df.drop("GG.Q.Value",axis=0,inplace=True)
-    if not filters_dict["filter_by_pg_qvalue"]:
-        mask_description_df.drop("PG.Q.Value",axis=0,inplace=True)
-    if not filters_dict["filter_by_global_pg_qvalue"]:
-        mask_description_df.drop("Global.PG.Q.Value",axis=0,inplace=True)
-    if not filters_dict["filter_by_p_qvalue"]:
-        mask_description_df.drop("Protein.Q.Value",axis=0,inplace=True)
-    if not filters_dict["filter_by_lib_qvalue"]:
-        mask_description_df.drop("Lib.Q.Value",axis=0,inplace=True)
-    if not filters_dict["filter_by_lib_pg_qvalue"]:
-        mask_description_df.drop("Lib.PG.Q.Value",axis=0,inplace=True)
-    if not filters_dict["filter_by_PEP"]:
-        mask_description_df.drop("PEP",axis=0,inplace=True)
-    if not filters_dict["filter_by_MScorr"]:
-        mask_description_df.drop("Ms1.Profile.Corr",axis=0,inplace=True)
-    if not filters_dict["filter_by_evidence"]:
-        mask_description_df.drop("Mass.Evidence",axis=0,inplace=True)    
-    if not filters_dict["filter_by_MScorr_evidence_combined"]:
-        mask_description_df.drop("Ms1.Profile.Corr + Mass.Evidence",axis=0,inplace=True)
-        
-    return mask_description_df
-
-
-#DEPRECATED
-'''
-#error in "Assigning measured proteins [...]" ff during function call if ids in profile_df does not match ids in filter_mask
-def create_profiles(file, ids, values, profile_annotation_df, analysis_folder, savefilename, filter_mask=None, mask_description=None, min_peptides=1, count_peptides=True, filename_col="filename", sample_col="name on x-axis", sample_group_col="sample group", diann_sample_column="File.Name",logfilename=None):
-    """
-    Creates wide-format intensity profiles
-    
-    author: BZ
-    
-    Parameters
-    ----------
-    file : pd.DataFrame
-        (filtered) DIA-NN output report.tsv.
-    ids : list
-        list of ids extracted from DIA-NN report.tsv.
-    values : str
-        values extracted from DIA-NN report.tsv.
-    profile_annotation_df : pd.DataFrame
-        Metadata mapping diann_sample_column (File.Name/Run) to shorter run names.
-    analysis_folder : str
-        path of analysis and where metadata should be saved.
-    savefilename : str
-        name of pre-processed file.
-    filter_mask : pd.DataFrame.
-        dataframe with precursors as rows and runs as columns, with values explaining why precursors were filtered. The default is None, calling creating_filtering_matrix() to create this variable.
-    mask_description: pd.DataFrame.
-        mapping numbers in mask to filters. The default is None, calling creating_filtering_matrix() to create this variable.
-    min_peptides : int
-        minimum number of precursors required to quantify a protein. The default is 1.
-    count_peptides : bool, optional
-        flag to activate/deactivate counting of peptides. The default is True.
-    filename_col : str, optional
-        column name with complete filenames in metadata. The default is "filename".
-    sample_col : str, optional
-        column name with sample names in metadata. The default is "name on x-axis".
-    sample_group_col: str, optional
-        column name with sample group names in metadata. The default is "sample group". 
-    diann_sample_column : str, optional
-        name of the sample names in the DIA-NN run to match with metadata, either "Run" or "File.Name". The default is "File.Name".
-    logfilename : str or None, optional
-        if not None, writes progress to this string specifying the name of the file for logging. The default is None, disabling logging of progress. 
-        
-    Returns
-    -------
-    profile_df : pd.DataFrame.
-        wide format intensities, rows correspond to ids, columns to filenames and intensities to values.
-    num_peptide_df : pd.DataFrame or None
-        wide format dataframe as profile_df with number of precursors for every id in ids and filenames, num_peptide_df is None if count_peptides=False.
-    filter_mask : pd.DataFrame.
-        dataframe with precursors as rows and runs as columns, with values explaining why precursors were filtered. The default is None, calling creating_filtering_matrix() to create this variable.
-    mask_description: pd.DataFrame.
-        mapping numbers in mask to filters. The default is None, calling creating_filtering_matrix() to create this variable.
-    
-
-    """
-    #write to logfile
-    if logfilename is not None:
-        logfile=open(logfilename,"a")
-        logfile.write(time.strftime("%Y-%m-%d%t%H:%M:%S")+"\tCreating profiles...\n")
-        logfile.close()
-    # load filter_mask if needed and not provided
-    if count_peptides and filter_mask is None:
-        filter_mask,mask_description=helper.create_filtering_matrix(file,profile_annotation_df,min_peptides=min_peptides,values=values,ids=ids,diann_sample_column=diann_sample_column)
-    # delete path from diann_sample_column and set index in file (DIA-NN output)
-    file["FileName_trimmed"] = list(map(lambda x: x.replace("/", "\\").split("\\")[-1], file[diann_sample_column].tolist()))
-    # exclude filenames not present in profile_annotation_df
-    len_file_before=len(file)
-    #file = file[list(map(lambda x: file.loc[x, "FileName_trimmed"] in profile_annotation_df["filename"], file.index))]
-    file=file[[file.loc[x,"FileName_trimmed"] in profile_annotation_df[filename_col] for x in file.index]]
-    if len_file_before>len(file):
-        print("Not all files in DIA-NN output are found in metadata. Analysis performed only on files present in metadata.")
-        if logfilename is not None:
-            logfile=open(logfilename,"a")
-            logfile.write(time.strftime("%Y-%m-%d%t%H:%M:%S")+"\tNot all files in DIA-NN output are found in metadata. Analysis performed only on files present in metadata.\n")
-            logfile.close()
-    #file = file[list(map(lambda x: file.loc[x, "FileName_trimmed"] in profile_annotation_df.index, file.index))]
-    # trim profile_annotation_df to intersecting raw files with file (columns pressent in resulting profiles_df)
-    profile_annotation_df = profile_annotation_df.loc[list(set(
-        file["FileName_trimmed"]) & set(profile_annotation_df.index))]
-    profile_annotation_df.sort_values(
-        by=[sample_group_col,sample_col], inplace=True, axis=0)
-    #there should be no duplicates
-    file=file.drop_duplicates()
-    if type(ids) == list:  # e.g. ids=["Protein.Group","Genes"]
-        file.set_index(["FileName_trimmed"] + ids, inplace=True)
-    else:
-        file.set_index(["FileName_trimmed", ids], inplace=True)
-    file.sort_index(inplace=True)
-    # check if provided ids column has unique entries (obligatory)
-    if len(file.index.unique()) < len(file.index):
-        print("###WARNING###: Multiple times occuring IDs found (ok on protein level)")
-    print("Creating profiles...")
-    #profile_df = pd.DataFrame(index=file.index.droplevel(0).unique(), columns=profile_annotation_df["name on x-axis"])
-    profile_df = pd.DataFrame(index=file.index.droplevel(
-        0).unique(), columns=pd.MultiIndex.from_arrays([profile_annotation_df[sample_col].tolist(),profile_annotation_df[sample_group_col].tolist()], names=('sample', 'group')))
-    #if precursor/peptide intensities are of interest
-    if "Precursor" in ",".join(ids) or "Stripped" in ",".join(ids):
-        count_peptides = False
-        index_dict={index[0]:index[0:] for index in file.index.droplevel(0).unique()}
-        profile_df=pd.pivot_table(file.reset_index(),index='Precursor.Id',columns="FileName_trimmed",values=values)
-        profile_df.columns= profile_df.columns.map(lambda x: tuple(profile_annotation_df.loc[x,[sample_col, sample_group_col]].tolist()))
-        profile_df.index=profile_df.index.map(lambda x: index_dict[x])
-        profile_df.columns=profile_df.columns.rename(['sample', 'group'])
-        profile_df.index = profile_df.index.rename(ids)
-        #for index in file.index:
-        #    profile_df.loc[index[1:], tuple(profile_annotation_df.loc[index[0],
-        #                                                        [sample_col,sample_group_col]].tolist())] = file.loc[index, values]#[0]
-    else:
-        for index in file.index:
-            
-            #ID=index[1]
-            #xvalue=index[0]
-            #if np.round(file.loc[(xvalue, ID), values][0],0)!=np.round(file.loc[(xvalue, ID), values].mean(),0): 
-            #    print("oh-oh, different values over peptides encountered")
-            
-            profile_df.loc[index[1:],tuple(profile_annotation_df.loc[index[0],
-                                                                [sample_col,sample_group_col]].tolist())] = file.loc[index, values][0]  # [0] because maxLFQ.Unique s same over all peptides
-    profile_df.replace(np.nan, 0, inplace=True)
-    if count_peptides:
-        num_peptide_df = profile_df.copy()
-        for index in file.index:
-            num_peptide_df.loc[index[1:], tuple(profile_annotation_df.loc[index[0],
-                                                                [sample_col,sample_group_col]].tolist())] = len(file.loc[index, values])  # len(file.loc[(index[0], index[1]), values])
-        # apply filter based on number of peptides
-        profile_df = profile_df*(num_peptide_df >= min_peptides)
-        # keep track of filtered values in filtering matrix
-        #Implement if needed, filtering matrix has indices on precursor level, but num_peptide_df may be on protein level only
-        for col in filter_mask.columns:
-            filter_mask.loc[num_peptide_df[num_peptide_df[col]>=min_peptides].index,col]=mask_description.loc["Min. "+str(min_peptides)+" Peptides"] ###
-    else:
-        num_peptide_df = None
-        # num_peptide_df=pd.DataFrame(index=profile_df.index,columns=profile_df.columns)
-    # exclude all with only zeros in profile
-    profile_df.drop(profile_df[profile_df.sum(axis=1) == 0].index, inplace=True)
-    # SAVE
-    profile_df.index.set_names(ids, inplace=True)
-    profile_df.to_csv(analysis_folder +
-                      savefilename+".tsv", sep="\t")
-    filter_mask.to_csv(analysis_folder+savefilename+"_filtermask.tsv",sep="\t") #saved as backup, will be overwritten later
-    mask_description.to_csv(analysis_folder+savefilename+"_filtermask_description.tsv",sep="\t")
-    if count_peptides:
-        num_peptide_df.replace(np.nan, 0, inplace=True)
-        num_peptide_df.index.set_names(ids, inplace=True)
-        num_peptide_df.to_csv(analysis_folder +
-                              savefilename+"_num_peptides.tsv", sep="\t")
-    if logfilename is not None:
-        logfile=open(logfilename,"a")
-        logfile.write(time.strftime("%Y-%m-%d%t%H:%M:%S")+"\tProfiles created and saved\n")
-        logfile.close()
-    #add to filter_mask precursors that were measured as 1
-    print("Assigning measured precursors in filtering matrix...")
-    for col in profile_df.columns:
-        filter_mask.loc[profile_df[profile_df[col]>0].index,col]=mask_description.loc["measured and kept","value"]
-    filter_mask.to_csv(analysis_folder+savefilename+"_filtermask.tsv",sep="\t") #saved as backup, will be overwritten in peptide-centric approach
-    mask_description.to_csv(analysis_folder+savefilename+"_filtermask_description.tsv",sep="\t")
-    return([profile_df, num_peptide_df, filter_mask, mask_description])
-'''
-
-# DEPRECATED
-'''
-def long_to_wide_format(long_df,metadata_df,mask_df,mask_description_df,id_col="Precursor.Id",value_col="Precursor.Quantity",input_filename_col="File.Name",metadata_filename_col="File.Name",metadata_sample_col="Sample.Name"):
-    """
-    Transforms long format data frame to wide format. 
-    author: BZ
-
-    Parameters
-    ----------
-    long_df : pd.DataFrame
-        (filtered) DIA-NN output report.tsv.
-    metadata_df : pd.DataFrame
-        metadata mapping diann_sample_column (File.Name/Run) to shorter run names.
-    mask_df : pd.DataFrame
-        dataframe with precursors as rows and runs as columns, with values explaining why precursors were filtered.
-    mask_description_df : pd.DataFrame
-        mapping numbers in mask to filters
-    id_col : str, optional
-        column name in long_df with precursor ids. The default is "Precursor.Id".
-    value_col : str, optional
-        column name in long_df with quantities. The default is "Precursor.Quantity".
-    input_filename_col : str, optional
-        column name in long_df with file/sample names. The default is "File.Name".
-    metadata_filename_col : str, optional
-        column name with complete filenames in metadata, which match file names in long_df[input_filename_col]. The default is "File.Name".
-    metadata_sample_col : str, optional
-        column name with (shorter) sample names in metadata. The default is "Sample.Name".
-
-    Returns
-    -------
-    wide_df : pd.DataFrame
-        wide format dataframe, rows contain IDs as described by id_col, columns contain samples as described by metdata_sample_col and values are values from the column value_col in long_df.
-    mask_df : pd.DataFrame
-        dataframe with precursors as rows and runs as columns, with values explaining why precursors were filtered and which were measured.
-    """
-    #Sort index
-    long_df.sort_index(inplace=True)
-    #transform to wide format
-    wide_df = pd.pivot_table(long_df.reset_index(),index=id_col,columns=input_filename_col,values=value_col)
-    #rename columns from file names to sample names
-    wide_df.columns = metadata_df.reset_index().set_index(metadata_filename_col,drop=False).loc[wide_df.columns,metadata_sample_col]
-    wide_df.sort_index(inplace=True,axis=1)
-    #assign measured values in mask_df
-    for col in wide_df.columns:
-        mask_df.loc[wide_df[wide_df[col]>0].index,col] = mask_description_df.loc["measured and kept","value"]
-    return([wide_df,mask_df])
-'''    
-    
 # %%
 
 
@@ -1080,16 +792,17 @@ if __name__ == "__main__":
     try:
         # Check if loading was successful, else pass error to log and exit   
         helper.logger(log_file,log)
-        log = ""
         if metadata_df is None:
             helper.logger(log_file,"###ERROR###: Metadata loading failed.\n")
             if exit_module:
                 sys.exit("###ERROR###: Metadata loading failed.")
+        # load_metadata() writes a ###WARNING### if metadata_filename_column is missing
         if "###WARNING###" in log:
             helper.logger(log_file,"###ERROR###: Metadata does not contain specified metadata_filename_column " + parameters_dict["metadata_filename_column"]+"\n")
             if exit_module:
                 sys.exit("###ERROR###: Metadata does not contain specified metadata_filename_column " + parameters_dict["metadata_filename_column"])
-        
+        log = ""
+
         # Extract File names and positions in input data
         file_name_column, log_ = data_read_column(data_df_fp, parameters_dict["input_filename_column"], dtype=str)
         file_codes, file_labels = pd.factorize(file_name_column)
@@ -1114,13 +827,9 @@ if __name__ == "__main__":
         mask_arr = np.ones(len(file_codes)).astype("float32") ### FillNa with 0 ### Transform mask to keep array -> trasnform to boolean and filter data ccordingly
         
         # Create mask description
-        mask_description_df = pd.DataFrame(columns=["filter","value"])
-        mask_description_df["filter"] = ["not measured","measured and kept","Proteotypic","Q.Value","Global.Q.Value",
-                                         "GG.Q.Value","PG.Q.Value","Protein.Q.Value","Global.PG.Q.Value","Lib.Q.Value",
-                                         "Lib.PG.Q.Value","PEP","Ms1.Profile.Corr","Mass.Evidence","Ms1.Profile.Corr + Mass.Evidence",
-                                         "Zero "+parameters_dict["input_values_column"],"Precursor.Charge","sample missingness","precursor missingness",
-                                         "Min. "+"XXX"+" Peptides","Min. "+"XXX"+" Precursors","Normalisation Factors","Correction Missingness","Imputed"]
-        mask_description_df["value"]=range(0,len(mask_description_df))
+        # later_module_filters: filters applied in later modules (FILTERING_WIDE, NORMALISATION, CORRECTION, IMPUTATION),
+        # always kept in mask_description_df, "XXX" is replaced in FILTERING_WIDE if used
+        mask_description_df, later_module_filters = helper.create_mask_description(values_col=parameters_dict["input_values_column"])
         
         # Generate filter operations (column, operator, value, dtype) for DIA-NN
         if parameters_dict["input_origin"]=="diann":
@@ -1143,15 +852,15 @@ if __name__ == "__main__":
                 helper.logger(log_file,log)
                 if exit_module:
                     sys.exit("###ERROR###: Long format Filtering failed. Please check log file for more details.")
-        
+
         helper.logger(log_file,log)
-        
-        # Reshape mask_description_df
-        mask_description_df.set_index("filter",inplace=True)
-        mask_description_df = mask_description_df.astype("float32")
-        mask_description_df.loc["Imputed","value"] = 0.99
-        mask_description_df.sort_values(by="value",inplace=True)
-        
+
+        # Stop if no filter is selected (neither DIA-NN filters nor custom filters)
+        if len(filtering_operation_dict) == 0:
+            helper.logger(log_file,"###ERROR###: No filter selected for long format filtering. Select at least one filter (e.g. filter_by_zero_values) or define custom filters (ms_filter_columns).\n")
+            if exit_module:
+                sys.exit("###ERROR###: No filter selected for long format filtering.")
+
         # Apply filter operations and fill mask array
         mask_arr, log = filtering(data_df_fp, 
                                   filtering_operation_dict, 
@@ -1160,20 +869,21 @@ if __name__ == "__main__":
                                   values_col=parameters_dict["input_values_column"])
         
         # Check if filtering was successful, else pass error to log and exit
-        if sum(mask_arr==1) > 0 and "###ERROR###" not in log:
-                log += time.strftime("%Y-%m-%d%t%H:%M:%S") + "\tLong format filtering successful.\n"
-                helper.logger(log_file,log)
-                log=""
-        elif sum(mask_arr==1) == 0:
-            log += "\t\t\t\t###WARNING###: Filtered input_df is empty. Please check if columns on which filters are based are not empty (sometimes depending on library used e.g. Genes and therefore Q-Values on gene-level are missing), else adjust filtering parameters.\n"
-            helper.logger(log_file,log)
-            if exit_module:
-                sys.exit("###ERROR###: Long format Filtering failed.")
-        elif "###ERROR###" in log:
-            log += "\n###ERROR###: Long format Filtering failed."
+        # (errors first, so a failed filter is not reported as "empty")
+        if "###ERROR###" in log:
+            log += "###ERROR###: Long format Filtering failed.\n"
             helper.logger(log_file,log)
             if exit_module:
                 sys.exit("###ERROR###: Long format Filtering failed. Please check the log for more details.")
+        elif sum(mask_arr==1) == 0:
+            log += "###ERROR###: Long format Filtering failed: no precursor left after filtering. Please check if columns on which filters are based are not empty (sometimes depending on library used e.g. Genes and therefore Q-Values on gene-level are missing), else adjust filtering parameters.\n"
+            helper.logger(log_file,log)
+            if exit_module:
+                sys.exit("###ERROR###: Long format Filtering failed: no precursor left after filtering.")
+        else:
+            log += time.strftime("%Y-%m-%d%t%H:%M:%S") + "\tLong format filtering successful.\n"
+            helper.logger(log_file,log)
+            log=""
         
         # Remove missing entries
         if any(precursor_codes == -1):
@@ -1183,12 +893,27 @@ if __name__ == "__main__":
             mask_arr = mask_arr[filter_codes]
         else:
             filter_codes = None
-        
+
+        # Stop if a precursor occurs more than once in a run: coo_matrix would silently sum
+        # the values and the mask codes of such entries (e.g. multiplexed data without expand_precursor_name)
+        # pair_codes: one unique integer per (precursor, run) pair, n_files = number of runs
+        n_files = len(file_labels)
+        pair_codes = precursor_codes.astype(np.int64) * n_files + file_codes
+        duplicated = pd.Series(pair_codes).duplicated().to_numpy()
+        if duplicated.any():
+            example = duplicated.argmax()
+            helper.logger(log_file,"###ERROR###: "+str(int(duplicated.sum()))+" duplicate entries of "+parameters_dict["precursor_col"]+" within the same run found (e.g. "
+                          +str(precursor_labels[precursor_codes[example]])+" in "+str(file_labels[file_codes[example]])+"). "
+                          +"Their values would be summed. For multiplexed data set expand_precursor_name (with precursor_suffix_col, e.g. Channel).\n")
+            if exit_module:
+                sys.exit("###ERROR###: Duplicate precursor entries within the same run found.")
+        del pair_codes, duplicated
+
         # Generate mask, clean mas description and tranform mask_arr to boolean array
         mask_df, mask_description_df, mask_arr = create_mask(mask_arr, mask_description_df, 
                                                              precursor_codes, precursor_labels, 
                                                              file_codes, file_labels, 
-                                                             last_filter_value = 14)
+                                                             keep_filters = later_module_filters)
         
         # Transform long format to wide format
         wide_df = long_to_wide_format(mask_arr, 
@@ -1247,13 +972,17 @@ if __name__ == "__main__":
         helper.logger(log_file,log)
         
         # Sample filtering (trimming to samples specified by metadata_df)
-        wide_df, log = exclude_runs_not_in_metadata(wide_df=wide_df, 
-                                                     metadata_df=metadata_df, 
+        wide_df, log = exclude_runs_not_in_metadata(wide_df=wide_df,
+                                                     metadata_df=metadata_df,
                                                      metadata_filename_col=parameters_dict["metadata_sample_column"])
+        helper.logger(log_file,log)
+        # Stop if no run of the input is present in the metadata
+        if "###ERROR###" in log:
+            if exit_module:
+                sys.exit("###ERROR###: No overlap between samples in metadata and input data.")
         wide_df = wide_df.sparse.to_dense()
         wide_df.index.names = [parameters_dict["precursor_col"]]
         wide_df.dropna(how="all", inplace=True)
-        helper.logger(log_file,log)
 
         # Rename filter_mask columns
         mask_df = helper.rename_filter_mask_columns(mask_df, 
@@ -1267,7 +996,6 @@ if __name__ == "__main__":
         # Log Transformation (Base 2)
         wide_df = helper.log_transform(wide_df, base=2)
         log = time.strftime("%Y-%m-%d%t%H:%M:%S") + "\tWide format data logtransformed to base 2\n"
-        #helper.logger(log_file,log)
         
         # Save data
         id_mapping_df.to_csv(os.path.join(out_dir_fp, "id_mapping.tsv"), index=False, sep="\t")

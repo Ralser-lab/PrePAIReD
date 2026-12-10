@@ -25,7 +25,9 @@ import os
 import warnings
 
 #own scripts
-import module_helper as helper 
+import module_helper as helper
+
+SUMMARISATION_METHODS = ["aligned", "mean", "hmean", "gmean", "sum"]
 
 #import warnings
 #warnings.filterwarnings("ignore")
@@ -173,11 +175,11 @@ def topN_summarization(data_df, id_mapping_df, filter_mask, module_output, top_n
     
     # Check if columns are in id_mapping_df_c
     if protein_col not in id_mapping_df_c:
-        module_output += "###ERROR### Group column for summariaztion not found"
+        module_output += f"###ERROR###: Column '{protein_col}' (protein_col) not found in id_mapping.\n"
         return log_df, id_mapping_df_c, module_output
-    
+
     if seq_col not in id_mapping_df_c:
-        module_output += "###ERROR### Sequence column for summariaztion not found"
+        module_output += f"###ERROR###: Column '{seq_col}' (seq_col) not found in id_mapping.\n"
         return log_df, id_mapping_df_c, module_output
     
     # numpy arrays (precursors x samples) for the per protein group calculations
@@ -255,7 +257,8 @@ def topN_summarization(data_df, id_mapping_df, filter_mask, module_output, top_n
             pg_names.append(pg)
             pg_profiles.append(profile)
         else:
-            for prec in prec_ids[selected]:
+            # protein group below min_peptides: all its precursors are flagged
+            for prec in prec_ids[r]:
                 summarisation_flags[prec] = -1
     
     # Summarisation column: 1 precursor used, 0 not used, -1 protein group below min_peptides
@@ -506,9 +509,28 @@ if __name__ == "__main__":
     #    masked_df = helper.load_mask(data_df_fp)
     #    mask_description_df = helper.load_mask_description(data_df_fp)
     
-    # Check if loading was successful, else pass error to log and exit   
+    # Check if loading was successful, else pass error to log and exit
     helper.logger(log_file,module_output)
     module_output = ""
+
+    # no or unknown method: protein level would not be reached, stop before any output is written
+    parameters_dict.setdefault("summarization_method", None)
+    if parameters_dict["summarization_method"] not in SUMMARISATION_METHODS:
+        error_msg = f"###ERROR###: Unknown summarization method '{parameters_dict['summarization_method']}' for the Python summarisation module."\
+            + f" Allowed: {', '.join(SUMMARISATION_METHODS)} (medianpolish, plm and fastmaxlfq run in R)."
+        helper.logger(log_file, error_msg + "\n")
+        if exit_module:
+            sys.exit(error_msg)
+
+    # protein and precursor columns are needed in id_mapping for all summarisation methods
+    if parameters_dict["summarization_method"] in ["mean","gmean","hmean","aligned","sum"]:
+        missing_cols_list = [f"'{parameters_dict[key]}' ({key})" for key in ["protein_col", "seq_col"]
+                             if parameters_dict[key] not in id_mapping_df.columns]
+        if len(missing_cols_list) > 0:
+            error_msg = "###ERROR###: Column " + ", ".join(missing_cols_list) + " not found in id_mapping."
+            helper.logger(log_file, error_msg + "\n")
+            if exit_module:
+                sys.exit(error_msg)
     #if metadata_df is None:
     #    sys.exit("###ERROR###: Metadata loading failed.")
     #if "###WARNING###" in module_output:
@@ -533,8 +555,9 @@ if __name__ == "__main__":
                                                              seq_col=parameters_dict["seq_col"], 
                                                              protein_col = parameters_dict["protein_col"])
         else:
-            data_processed_df = data_df
-            module_output += f"###WARNING###: Unknown summarization method: {parameters_dict['summarization_method']} — skipping.\n"
+            error_msg = f"###ERROR###: Unknown summarization method '{parameters_dict['summarization_method']}'. Allowed: {', '.join(SUMMARISATION_METHODS)}."
+            helper.logger(log_file, error_msg + "\n")
+            sys.exit(error_msg)
     except Exception as e:
         e_type, e_obj, e_tb = sys.exc_info()
         script_name = os.path.split(e_tb.tb_frame.f_code.co_filename)[1]

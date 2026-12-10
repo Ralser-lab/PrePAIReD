@@ -44,6 +44,8 @@ from sklearn import metrics
 
 import module_helper as helper
 
+CORRECTION_METHODS = ["harmony", "combat", "adjust_confounders", "adjust_confounders_batchwise"]
+
 def batchcorrect_harmony(
             data_df:pd.DataFrame, metadata_df:pd.DataFrame, 
             batch_key:list, seed, **kwargs): 
@@ -252,6 +254,108 @@ def batchcorrect_combat(
     log_string += _timestamp("Finished COMBAT batch correction successfully.")
     return data_processed_df, log_string
         
+ADJUST_MODELS = ["ols", "ridge", "lasso", "elasticnet", "huber", "bayesian", "loess"]
+ADJUST_DTYPES = ["continuous", "nominal", "ordinal"]
+
+
+def check_adjust_parameters(adjust_cols, adjust_cols_dtypes, adjust_model, metadata_df):
+    """
+    Check covariates, datatypes and model for adjust_confounders(_batchwise) and
+    cast the covariates in the metadata to their datatype
+    (continuous: float, ordinal: int, nominal: str).
+
+    Parameters
+    ----------
+    adjust_cols : list
+        Metadata columns to correct for.
+    adjust_cols_dtypes : list
+        Datatype per column: "continuous", "nominal" or "ordinal".
+    adjust_model : str
+        Model name, one of ADJUST_MODELS.
+    metadata_df : pd.DataFrame
+        Metadata, samples as index.
+
+    Returns
+    -------
+    metadata_df : pd.DataFrame
+        Copy of the metadata with cast covariates.
+    log_string : str
+        "###ERROR###: ..." lines for every failed check, empty if all checks pass.
+    """
+    if adjust_cols is None or len(adjust_cols) == 0:
+        return metadata_df, "###ERROR###: No correction variable defined in 'adjust_cols'.\n"
+    if adjust_cols_dtypes is None or len(adjust_cols) != len(adjust_cols_dtypes):
+        return metadata_df, "###ERROR###: Number of columns in 'adjust_cols' and number of datatypes in 'adjust_cols_dtypes' are different.\n"
+    invalid_dtypes_list = [dt for dt in adjust_cols_dtypes if dt not in ADJUST_DTYPES]
+    if len(invalid_dtypes_list) > 0:
+        return metadata_df, f"###ERROR###: The following datatypes in 'adjust_cols_dtypes' are not valid: {invalid_dtypes_list}.\n"
+    missing_cols_list = [var for var in adjust_cols if var not in metadata_df.columns]
+    if len(missing_cols_list) > 0:
+        return metadata_df, f"###ERROR###: Column(s) in 'adjust_cols' not found in metadata: {', '.join(map(str, missing_cols_list))}.\n"
+
+    log_string = ""
+    metadata_df = metadata_df.copy()
+    for var in adjust_cols:
+        n_na = int(metadata_df[var].isna().sum())
+        if n_na > 0:
+            log_string += f"###ERROR###: Column '{var}' contains {n_na} missing value(s).\n"
+    if log_string:
+        return metadata_df, log_string
+
+    cast_types = {"continuous": float, "ordinal": int, "nominal": str}
+    for var, dt in zip(adjust_cols, adjust_cols_dtypes):
+        try:
+            metadata_df[var] = metadata_df[var].astype(cast_types[dt])
+        except (ValueError, TypeError):
+            log_string += f"###ERROR###: Column '{var}' could not be cast to {dt}.\n"
+
+    if adjust_model not in ADJUST_MODELS:
+        log_string += f"###ERROR###: Model '{adjust_model}' not implemented, no correction applied."\
+            + f"\n\t\t\t\tAllowed: {', '.join(ADJUST_MODELS)}.\n"
+
+    return metadata_df, log_string
+
+
+def drop_covariates_with_missing_values(adjust_cols, adjust_cols_dtypes, metadata_df):
+    """
+    Remove covariates with missing values in the metadata (used for adjust_confounders_batchwise).
+
+    Parameters
+    ----------
+    adjust_cols : list
+        Metadata columns to correct for.
+    adjust_cols_dtypes : list
+        Datatype per column.
+    metadata_df : pd.DataFrame
+        Metadata of the samples in the data, samples as index.
+
+    Returns
+    -------
+    adjust_cols : list
+        Columns without missing values.
+    adjust_cols_dtypes : list
+        Their datatypes.
+    log_string : str
+        One "###WARNING###: ..." line per removed column, empty if none was removed.
+
+    Notes
+    -----
+    Invalid inputs (no columns, different lengths) are returned unchanged,
+    they are reported by check_adjust_parameters.
+    """
+    if not adjust_cols or adjust_cols_dtypes is None or len(adjust_cols) != len(adjust_cols_dtypes):
+        return adjust_cols, adjust_cols_dtypes, ""
+    keep_cols_list, keep_dtypes_list, log_string = [], [], ""
+    for var, dt in zip(adjust_cols, adjust_cols_dtypes):
+        n_na = int(metadata_df[var].isna().sum()) if var in metadata_df.columns else 0
+        if n_na > 0:
+            log_string += f"###WARNING###: Column '{var}' contains {n_na} missing value(s), '{var}' is not used for the correction.\n"
+        else:
+            keep_cols_list.append(var)
+            keep_dtypes_list.append(dt)
+    return keep_cols_list, keep_dtypes_list, log_string
+
+
 def check_loess_covariates(adjust_cols_list, adjust_cols_dtypes_list, metadata_df, min_unique=5):
     """
     LOESS needs a continuous covariate with enough distinct values, otherwise the
@@ -591,6 +695,40 @@ def warn_not_corrected(corr_df, associations_fn="covariate_associations.tsv"):
             + " of the fit samples were not corrected (in at least one fit)."\
             + f"\n\t\t\t\tPlease check the comment columns in {associations_fn}.\n"
     return log_string
+
+def mask_removed_samples(masked_df, mask_description_df, input_samples, kept_samples, filter_name="Correction Missingness"):
+    """
+    Keep samples removed during correction in the mask and mark them: cells
+    "measured and kept" of removed samples get the value of `filter_name`.
+
+    Parameters
+    ----------
+    masked_df : pd.DataFrame
+        Mask, precursors x samples.
+    mask_description_df : pd.DataFrame
+        Mask description, index `filter`, column `value`. `filter_name` is added
+        (max value + 1) if not present.
+    input_samples : list
+        Samples of the data given to the module.
+    kept_samples : list
+        Samples of the corrected data.
+    filter_name : str, optional
+        Filter used for the removed samples. The default is "Correction Missingness".
+
+    Returns
+    -------
+    masked_df, mask_description_df, removed_samples (list)
+    """
+    kept_set = set(kept_samples)
+    removed_samples = [s for s in input_samples if s not in kept_set and s in masked_df.columns]
+    if removed_samples:
+        if filter_name not in mask_description_df.index:
+            mask_description_df.loc[filter_name, "value"] = np.floor(mask_description_df["value"].max()) + 1
+            mask_description_df = mask_description_df.astype("float32").sort_values("value")
+        measured = masked_df[removed_samples] == mask_description_df.loc["measured and kept", "value"]
+        masked_df[removed_samples] = masked_df[removed_samples].mask(measured, mask_description_df.loc[filter_name, "value"])
+    return masked_df, mask_description_df, removed_samples
+
 
 def adjust_confounders(
                 data_df, metadata_df, model_string, adjust_cols_list,
@@ -952,7 +1090,16 @@ def adjust_confounders_batchwise(
     
     #get batches
     batch_levels = sorted(metadata_df[batch_level[0]].unique())
-    
+
+    #batches without samples for model fitting are not corrected (samples passed on unchanged)
+    batches_without_fitsamples = [
+        batch for batch in batch_levels
+        if not any(s in fitsamples_set for s in metadata_df.index[metadata_df[batch_level[0]]==batch])]
+    if len(batches_without_fitsamples) > 0:
+        log_string += \
+            f"###WARNING###: No samples for model fitting in batch(es) of '{batch_level[0]}': {', '.join(map(str, batches_without_fitsamples))}."\
+            + "\n\t\t\t\tSamples of these batches are not corrected. Adjust 'adjust_fitsamples_meta_column' and 'adjust_fitsamples_meta_level' to include them.\n"
+
     if correct_one_by_one: #correct for one covariate at a time
         for covariate, covariate_dtype in zip(covariates, covariates_dtypes_list):
             processed_batch_df_list = list()
@@ -1005,8 +1152,8 @@ def adjust_confounders_batchwise(
                     corr_df_batch.columns = [col + "_batch"+str(batch) for col in corr_df_batch.columns]
                     corr_dfs_covariate_list.append(corr_df_batch)
                 processed_batch_df_list.append(data_processed_batch_df)
-            #combine corrected data over batches
-            data_processed_df = pd.concat(processed_batch_df_list,axis=0)
+            #combine corrected data over batches, keep input sample order (as in the mask)
+            data_processed_df = pd.concat(processed_batch_df_list,axis=0).loc[data_df.index]
             
             corr_df_covariate = pd.concat(corr_dfs_covariate_list,axis=1)
             if correct_over_same_ids_per_batch:
@@ -1034,8 +1181,11 @@ def adjust_confounders_batchwise(
                 corr_dfs_association.append(corr_df_batch)
             #concatenate all corr_dfs over batches
             corr_pre_df = pd.concat(corr_dfs_association,axis=1)
-            #take min over corr_dfs to include all precursors significantly associated with covariates at any batch
-            corr_pre_df["pval"] = corr_pre_df[list(filter(lambda x: "pval" in x, corr_pre_df.columns))].min() #HANDLE DIFFERENT COVARIATES #TODO
+            #take min per precursor (axis=1) over batches, per covariate, to include all precursors significantly associated with a covariate in any batch
+            #TO BE CHECKED
+            pval_cols = ["pval_" + covariate for covariate in covariates]
+            for covariate in covariates:
+                corr_pre_df["pval_" + covariate] = corr_pre_df[["pval_" + covariate + "_batch" + str(batch) for batch in batch_levels]].min(axis=1)
         else:
             corr_pre_df = None
         #batchwise correction
@@ -1043,15 +1193,16 @@ def adjust_confounders_batchwise(
             #subset fitsamples to fitsamples in given batch
             idx_batch_list = list(metadata_df[metadata_df[batch_level[0]]==batch].index)
             fitsamples_idx_batch_list = [s for s in idx_batch_list if s in fitsamples_set]
-            if len(fitsamples_idx_batch_list)==0:
-                log_string += \
-                    f"###ERROR###: No samples for model fitting in batch '{batch}'."\
-                    + "\n\t\t\t\tPlease adjust 'adjust_fitsamples_meta_column' and 'adjust_fitsamples_meta_level'.\n"
-                return data_processed_df, log_string, corr_dfs
-            
+
+            if correct_over_same_ids_per_batch:
+                #columns of this batch (exact suffix) + combined p-values; copy, as adjust_confounders writes R2 and comments into corr_df (as in the one-by-one path)
+                corr_df_in = corr_pre_df[list(filter(lambda x: x.endswith("_batch"+str(batch)), corr_pre_df.columns)) + pval_cols].copy()
+            else:
+                corr_df_in = None
+
             #call correction
             (
-                data_processed_batch_df, log_string_batch, 
+                data_processed_batch_df, log_string_batch,
                 corr_df_batch
             ) =  adjust_confounders(
                 data_df = data_processed_df.loc[idx_batch_list],
@@ -1063,26 +1214,29 @@ def adjust_confounders_batchwise(
                 fitsamples_idx_list = fitsamples_idx_batch_list,
                 alpha_significance = alpha_significance,
                 alphas_models = np.logspace(*alphas_models),
-                corr_df = corr_pre_df,
+                corr_df = corr_df_in,
                 log_label = f"{batch_level[0]} '{batch}'"
                 )
-            
+
             log_string += log_string_batch
             processed_df_list.append(data_processed_batch_df)
-            
+
             #save corr_df_batch to list
-            corr_df_batch.columns = [col + "_batch"+str(batch) for col in corr_df_batch.columns]
+            if correct_over_same_ids_per_batch:
+                corr_df_batch = corr_df_batch.rename(columns={"R2":"R2_batch"+str(batch)}).drop(columns=pval_cols)
+            else:
+                corr_df_batch.columns = [col + "_batch"+str(batch) for col in corr_df_batch.columns]
             corr_dfs.append(corr_df_batch)
-    
-        # #concatenate all corrected profiles
-        data_processed_df=pd.concat(processed_df_list,axis=0)
-        
+
+        # #concatenate all corrected profiles, keep input sample order (as in the mask)
+        data_processed_df=pd.concat(processed_df_list,axis=0).loc[data_df.index]
+
         #concatenate all corr_dfs over batches
         corr_df = pd.concat(corr_dfs,axis=1)
-        
+
         if correct_over_same_ids_per_batch:
-            #add r2 values
-            corr_df = corr_pre_df.join(corr_df[list(filter(lambda x: "R2" in x, corr_df.columns))]) #CHECK IF THIS IS NECCESSARY AT ALL #TODO
+            #add combined p-values (per-batch columns, comments and R2 are already in corr_df)
+            corr_df[pval_cols] = corr_pre_df[pval_cols]
 
     # one warning if any feature was not corrected for any covariate in any batch
     log_string += warn_not_corrected(corr_df)
@@ -1156,6 +1310,10 @@ if __name__ == "__main__":
     log_string = ""
     # set index in metadata
     metadata_df.set_index(parameters_dict["metadata_sample_column"], inplace=True, drop=False)
+    # samples given to the module (removed samples are marked in the mask before saving)
+    input_samples_list = list(data_df.columns)
+    # missing method parameter: handled as unknown method (warning, data passed on)
+    parameters_dict.setdefault("correct_method", None)
    
     # -------------------------------------------------------------------------#
     # Check Compatibility of feature data and meta data                        #
@@ -1287,6 +1445,14 @@ if __name__ == "__main__":
     # -------------------------------------------------------------------------#
     
     try:
+        # adjust_confounders_batchwise: covariates with missing values are not used
+        log_string_na = ""
+        if parameters_dict["correct_method"] == "adjust_confounders_batchwise":
+            parameters_dict["adjust_cols"], parameters_dict["adjust_cols_dtypes"], log_string_na = \
+                drop_covariates_with_missing_values(
+                    parameters_dict["adjust_cols"], parameters_dict["adjust_cols_dtypes"], metadata_df)
+            log_string += log_string_na
+
         if parameters_dict["correct_method"] == "harmony":
 
             # harmony does not terminate for fewer than HARMONY_MIN_SAMPLES samples
@@ -1390,71 +1556,17 @@ if __name__ == "__main__":
                     sys.exit(1)
 
         elif parameters_dict["correct_method"] == "adjust_confounders":
-    
-            # check if number of cols and datatypes have same length
-            if not len(parameters_dict["adjust_cols"]) == len(parameters_dict["adjust_cols_dtypes"]):
-                log_string += "###ERROR###: Number of columns in 'adjust_cols' and number of datatypes in 'adjust_cols_dtypes' are different.\n"
+
+            # check covariates, datatypes and model, cast covariates
+            metadata_df, log_string_check = check_adjust_parameters(
+                parameters_dict["adjust_cols"], parameters_dict["adjust_cols_dtypes"],
+                parameters_dict["adjust_model"], metadata_df)
+            log_string += log_string_check
+            if "###ERROR###" in log_string_check:
                 helper.logger(log_file, log_string)
                 if exit_module:
                     sys.exit(1)
-    
-            
-            valid_dtypes_list = ["continuous", "nominal", "ordinal"]
-            invalid_dtypes_list = []
-            for dt in parameters_dict["adjust_cols_dtypes"]:
-                if dt not in valid_dtypes_list:
-                    invalid_dtypes_list.append(dt)
-            
-            if len(invalid_dtypes_list) > 0:
-                log_string += f"###ERROR###: The following datatypes in 'adjust_cols_dtypes' are not valid: {invalid_dtypes_list}.\n"
-                helper.logger(log_file, log_string)
-                if exit_module:
-                    sys.exit(1)
-    
-    
-            # Check for missing values in columns for adjustment
-            for var in parameters_dict["adjust_cols"]:
-                if metadata_df[var].isna().any():
-                    n_na = metadata_df[metadata_df[var].isna()].shape[0]
-                    log_string += f"###ERROR###: Column '{var}' contains {n_na} missing value(s).\n"
-            if "###ERROR###" in log_string:
-                helper.logger(log_file, log_string)
-                if exit_module:
-                    sys.exit(1)
-    
-    
-    
-            # Check if datatype can be casted to float or string
-            for var, dt in zip (
-                parameters_dict["adjust_cols"], 
-                parameters_dict["adjust_cols_dtypes"]):
-                if dt == "continuous":
-                    try:
-                        metadata_df[var] = metadata_df[var].astype(float)
-                    except:
-                        log_string += f"###ERROR###: Column '{var}' could not be cast to {dt}.\n"
-    
-                elif dt == "ordinal":
-                    try:
-                        metadata_df[var] = metadata_df[var].astype(int)
-                    except:
-                        log_string += f"###ERROR###: Column '{var}' could not be cast to {dt}.\n"
-                
-                elif dt == "nominal":
-                    #nominal variable should be casted to string -> object in pandas
-                    try:
-                        metadata_df[var] = metadata_df[var].astype(str)
-                    except:
-                        log_string += f"###ERROR###: Column '{var}' could not be cast to {dt}.\n"
-                else:
-                    log_string += f"###ERROR###: Datatype '{dt}' of column '{var}' not valid.\n"
-    
-            # Check if requested model is implemented
-            if parameters_dict["adjust_model"].lower() not in [
-                    "ols","ridge","lasso","elasticnet","huber","bayesian","loess"]:
-                    
-                    log_string += f"###ERROR###: Model '{parameters_dict['adjust_model']}' not implemented, no correction applied.\n"
-            
+
             #if adjustment model is LOESS, switch adjust_covariates_onebyone on because LOESS correction cannot deal with several variables
             if parameters_dict["adjust_model"] == "loess" and not parameters_dict["adjust_covariates_onebyone"]:
                 parameters_dict["adjust_covariates_onebyone"] = 1
@@ -1547,12 +1659,18 @@ if __name__ == "__main__":
                 #save dataframe with correlation coefficients, association pvalues and comments
                 corr_df.to_csv(os.path.join(out_dir_fp,"covariate_associations.tsv"), sep="\t")
     
+        elif parameters_dict["correct_method"] == "adjust_confounders_batchwise" and log_string_na and not parameters_dict["adjust_cols"]:
+            data_processed_df = data_df
+            log_string += "###WARNING###: No covariate without missing values left, no correction applied.\n"
+
         elif parameters_dict["correct_method"] == "adjust_confounders_batchwise":
-            
-            if parameters_dict["adjust_cols"] is None:
-                warning_batch_level_str = \
-                    "###ERROR###: No correction variable defined in 'adjust_cols'.\n"
-                log_string += warning_batch_level_str
+
+            # check covariates, datatypes and model, cast covariates
+            metadata_df, log_string_check = check_adjust_parameters(
+                parameters_dict["adjust_cols"], parameters_dict["adjust_cols_dtypes"],
+                parameters_dict["adjust_model"], metadata_df)
+            log_string += log_string_check
+            if "###ERROR###" in log_string_check:
                 helper.logger(log_file, log_string)
                 if exit_module:
                     sys.exit(1)
@@ -1622,7 +1740,8 @@ if __name__ == "__main__":
             
         else:
             data_processed_df = data_df
-            log_string += f"###WARNING###: Unknown correction method '{parameters_dict['correct_method']}', no correction applied.\n"
+            log_string += f"###WARNING###: Unknown correction method '{parameters_dict['correct_method']}', no correction applied."\
+                + f" Allowed: {', '.join(CORRECTION_METHODS)} (limma and combat_r run in R).\n"
     except Exception as e:
                 e_type, e_obj, e_tb = sys.exc_info()
                 script_name = os.path.split(e_tb.tb_frame.f_code.co_filename)[1]
@@ -1631,6 +1750,14 @@ if __name__ == "__main__":
                     sys.exit("Correction exited with an error.")
 
     data_processed_df = data_processed_df.T
+
+    # samples removed in this module stay in the mask, marked as "Correction Missingness"
+    masked_df, mask_description_df, removed_samples_list = mask_removed_samples(
+        masked_df, mask_description_df,
+        input_samples=input_samples_list, kept_samples=list(data_processed_df.columns))
+    if removed_samples_list:
+        log_string += f"###WARNING###: {len(removed_samples_list)} sample(s) removed during correction, marked as 'Correction Missingness' in the mask:"\
+            + "\n\t\t\t\t" + ", ".join(map(str, removed_samples_list)) + "\n"
 
     helper.close_module(data_processed_df=data_processed_df, 
                         masked_df=masked_df, 

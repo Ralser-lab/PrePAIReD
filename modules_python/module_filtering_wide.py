@@ -29,6 +29,12 @@ import scipy.stats as stats
 import module_helper as helper
 import operator
 
+FILTERING_WIDE_METHODS = ["filter_samples_by_metadata", "filter_samples_by_detection_proportion",
+                          "filter_precursors_by_detection_proportion", "filter_precursors_by_metadata",
+                          "filter_precursors_by_exclusion_list", "filter_precursors_by_peptide_labels",
+                          "filter_proteins_by_peptide_count", "filter_proteins_by_precursor_count",
+                          "replace_labelled_precursors"]
+
 pd.set_option('future.no_silent_downcasting', True)
 
 ##############################################################################
@@ -62,7 +68,7 @@ def filter_samples_based_on_metadata(data_df, metadata_df, index_column='File.Na
     key_operator : str
         operator to select for key_value in key_column. Allowed values are "==","!=","<",">","<=",">=". The default is "!=".
     key_value : bool, str, float or int
-        the value in key_column specifying samples to be dropped. If key_value is '' (an empty string) the value is treated as missing value. The default is True.
+        the value in key_column specifying samples to be dropped. If key_value is "None" (string) or missing (NaN), the filter is performed on missing values (only with key_operator "==" or "!="). The default is True.
 
     Returns
     -------
@@ -87,13 +93,14 @@ def filter_samples_based_on_metadata(data_df, metadata_df, index_column='File.Na
     # check correct data types and column presences before running filtering
     if type(metadata_df) != pd.DataFrame:
         log += "###ERROR###: metadata_df provided to filter_samples_by_metadata is not a dataframe.\n"
+        return data_df, log
     if index_column not in metadata_df.columns:
         log += f"###ERROR###: INDEX KEY ERROR - index_column '{index_column}' not found in metadata. Returning unfiltered data.\n"
     if key_operator not in ["==","!=","<",">","<=",">="]:
         log += "###ERROR###: Invalid operator provided to filter_samples_by_metadata, please use one of ==, !=, <, >, <=, >=.\n"
 
     # catch error and return
-    if "###ERRROR###" in log:
+    if "###ERROR###" in log:
         return data_df, log
     
     metadata_df_indexed = metadata_df.set_index(index_column)
@@ -111,7 +118,8 @@ def filter_samples_based_on_metadata(data_df, metadata_df, index_column='File.Na
             drop_cols = list(set(data_df.columns) & set(metadata_df_indexed[~metadata_df_indexed[key_column].isna()].index))
             log += f"{time.strftime('%Y-%m-%d%t%H:%M:%S')}\tOnly keeping samples with missing values in metadata column {str(key_column)}.\n"
         else:
-            log += f"###WARNING###: Provided operator {key_operator} not allowed for filtering on missing values (value {key_value} provided.\n\t\t\t\t\tFiltering of samples by metadata skipped.\n"
+            log += f"###WARNING###: Provided operator {key_operator} not allowed for filtering on missing values (value {key_value} provided).\n\t\t\t\t\tFiltering of samples by metadata skipped.\n"
+            return data_df, log
     else:
         # define key_value with respect to its datatype
         key_column_dtype = metadata_df_indexed[key_column].dtype
@@ -253,6 +261,7 @@ def filter_precursors_by_detection_proportion(data_df, id_mapping_df=None, precu
     
     if filter_per_protein and id_mapping_df is None:
         log += "###ERROR###: No id_mapping_df passed while filter_per_protein set to True. Either set filter_per_protein to False for global thresholding or provide an id_mapping_df to map precursors to protein groups.\n"
+        return data_df, log
     if filter_per_protein and (isinstance(min_precursors, bool) or not isinstance(min_precursors, (int, np.integer)) or min_precursors < 1):
         log += f"###ERROR###: Invalid value for min_precursors. Expected an integer >= 1, got {min_precursors}.\n"
         return data_df, log
@@ -356,7 +365,7 @@ def filter_precursors_by_exclusionlist(data_df,id_mapping_df,id_col,exclusion_id
         log += f"###ERROR###: COLUMN KEY ERROR - column '{precursor_col}' not found in id_mapping_df. Returning unfiltered data.\n"
         
     # catch error and return
-    if "###ERRROR###" in log:
+    if "###ERROR###" in log:
         return data_df, log
     else:
         exclude_precursors = list(set(data_df.index) & set(id_mapping_df[id_mapping_df[id_col].isin(exclusion_id_list)][precursor_col]))
@@ -401,14 +410,14 @@ def filter_proteins_by_id_count(data_df, id_mapping_df, min_ids=1, protein_col="
     
     # Check whether defined columns are present
     if id_col not in id_mapping_df.columns:
-        log += f"##ERROR###: COLUMN KEY ERROR - column '{id_col}' not found in id_mapping_df. Returning unfiltered data.\n"
+        log += f"###ERROR###: COLUMN KEY ERROR - column '{id_col}' not found in id_mapping_df. Returning unfiltered data.\n"
     if precursor_col not in id_mapping_df.columns:
         log += f"###ERROR###: COLUMN KEY ERROR - column '{precursor_col}' not found in id_mapping_df. Returning unfiltered data.\n"
     if protein_col not in id_mapping_df.columns:
-        log += f"###ERROR###: COLUMN KEY ERROR - column '{precursor_col}' not found in id_mapping_df. Returning unfiltered data.\n"
+        log += f"###ERROR###: COLUMN KEY ERROR - column '{protein_col}' not found in id_mapping_df. Returning unfiltered data.\n"
     
     # catch error and return
-    if "###ERRROR###" in log:
+    if "###ERROR###" in log:
         return data_df, log
         
     if id_col==precursor_col: # filter by number of precursors per protein
@@ -444,104 +453,6 @@ def filter_proteins_by_id_count(data_df, id_mapping_df, min_ids=1, protein_col="
     return filtered_df, log
 
 
-#DEPREATED (new function filter_proteins_by_id_count to apply filtering on number of precursors or number of peptides)
-'''
-def filter_proteins_by_precursor_count(data_df, id_mapping_df, min_precursors=1, protein_col="Protein.Group", precursor_col="Precursor.Id"):
-    """
-    Remove proteins identified by less precursors than specified with min_precursors.
-
-    author: BZ, SB
-    
-    Parameters
-    ----------
-    data_df : pd.DataFrame
-        rows equal precursor or protein ids, columns correspond to samples and values in the dataframe to intensities (e.g. Precursor.Quantity from DIA-NN output).
-    id_mapping_df: pd.DataFrame
-        dataframe that stores mapping of precursors and proteins. 
-    min_precursors : int
-        minimum number of precursors required per protein, proteins with less precursors will be excluded. The default is 1. 
-    protein_col : str
-        Name of the ID column containing the protein or gene ID. The default is "Protein.Group".
-    precursor_col : str
-        Name of the ID column in id_mapping_df, containing the precursor ID. The default is "Precursor.Id".
-
-    Returns
-    -------
-    data_df : pd.DataFrame
-        rows equal precursor or protein ids, columns correspond to samples and values in the dataframe to intensities (e.g. Precursor.Quantity from DIA-NN output).
-    log : str
-        Log string to pick up run time comments and warnings.
-    """
-    # Count precursors / protein present in data_df
-    protein_counts = id_mapping_df[id_mapping_df[precursor_col].isin(data_df.index)][protein_col].value_counts()
-
-    # Keep proteins with at least n >= min_precursors
-    proteins_to_keep = protein_counts[protein_counts >= min_precursors].index
-
-    # Get precursors mapped to filtered proteins
-    precursors_to_keep = id_mapping_df[id_mapping_df[protein_col].isin(proteins_to_keep)][precursor_col].drop_duplicates()
-    precursors_to_keep = precursors_to_keep[precursors_to_keep.isin(data_df.index)]
-
-    # Filter on proteome level
-    filtered_df = data_df.loc[data_df.index.isin(precursors_to_keep)]
-
-    # Update logfile with dropped precursor count
-    timestamp = lambda: time.strftime("%Y-%m-%d%t%H:%M:%S")
-    original_precursor_count = data_df.shape[0]
-    filtered_precursor_count = filtered_df.shape[0]
-    precursors_dropped = original_precursor_count - filtered_precursor_count
-    original_protein_count = len(id_mapping_df[id_mapping_df[precursor_col].isin(data_df.index)][protein_col].unique())
-    #filtered_protein_count = len(set(proteins_to_keep) & set(id_mapping_df[id_mapping_df[precursor_col].isin(data_df.index)][protein_col]))
-    filtered_protein_count = len(id_mapping_df[id_mapping_df[precursor_col].isin(filtered_df.index)][protein_col].unique())
-    proteins_dropped = original_protein_count - filtered_protein_count
-    log = f"{time.strftime('%Y-%m-%d%t%H:%M:%S')}\tFiltered out {int(precursors_dropped)} precursors (kept {int(filtered_precursor_count)} out of {int(original_precursor_count)}) based on minimum of {min_precursors} precursors per protein.\n"
-    log += f"\t\t\t\tFiltered out {int(proteins_dropped)} proteins (kept {int(filtered_protein_count)} out of {int(original_protein_count)}) based on minimum of {min_precursors} precursors per protein.\n"
-
-    return filtered_df, log
-'''
-
-#DEPRECATED
-'''
-def filter_precursors_by_metadata(data_df, id_mapping_df, precursor_col="Precursor.Id", filter_col="Proteotypic", filter_value=True):
-    """
-    Exclude precursors in data_df with filter_col not equalling filter_value in id_mapping_df (precursor metadata). Can be used to filter i.e. all non-proteotypic precursors
-
-    Parameters
-    ----------
-    data_df : pd.DataFrame
-        wide-format profiles, columns are samples
-    id_mapping_df : pd.DataFrame
-        dataframe that stores mapping of precursors and proteins and additional metadata for precursors such as i.e. proteotypicity. 
-    precursor_col : str, optional
-        Name of the ID column in id_mapping_df, containing the precursor ID. The default is "Precursor.Id".
-    filter_col : str, optional
-        name of column in id_mapping_df to perform filter on. The default is "Proteotypic".
-    filter_value : str/int/float/..., optional
-        value in filter_col specifying precursors to keep.
-
-    Returns
-    -------
-    filtered_df : pd.DataFrame
-        filtered wide-format profiles, columns are samples.
-
-    """
-    log = ""
-    
-    #check if filter column is present
-    if filter_col not in id_mapping_df.columns:
-        log += f"###ERROR###: COLUMN KEY ERROR - column '{filter_col}' not found in id_mapping_df. Returning unfiltered data.\n"
-    if precursor_col not in id_mapping_df.columns:
-        log += f"###ERROR###: COLUMN KEY ERROR - column '{precursor_col}' not found in id_mapping_df. Returning unfiltered data.\n"
-    
-    # catch error and return
-    if "###ERRROR###" in log:
-        return data_df, log
-    
-    #apply filtering
-    keep_precursors = list(set(data_df.index) & set(id_mapping_df[id_mapping_df[filter_col]==filter_value][precursor_col]))
-    return([data_df.loc[keep_precursors], log])
-'''
-
 def filter_precursors_by_metadata(data_df, id_mapping_df, precursor_col="Precursor.Id", filter_col="Proteotypic", filter_value=True, filter_operator="=="):
     """
     Exclude precursors in data_df with filter_col not equalling filter_value in id_mapping_df (precursor metadata). Can be used to filter i.e. all non-proteotypic precursors
@@ -557,7 +468,7 @@ def filter_precursors_by_metadata(data_df, id_mapping_df, precursor_col="Precurs
     filter_col : str, optional
         name of column in id_mapping_df to perform filter on. The default is "Proteotypic".
     filter_value : str/int/float/..., optional
-        value in filter_col specifying precursors to keep. If filter_value = "" (empty string) the filter is performed on missing values. The default is True
+        value in filter_col specifying precursors to keep. If filter_value is "None" (string) or missing (NaN), the filter is performed on missing values (only with filter_operator "==" or "!="). The default is True
     filter_operator : str, optional
         string that defines the operator for the filtering, e.g. "==" to filter for filter_col == filter_value or "!=" to filter for filter_col != filter_value
 
@@ -581,6 +492,7 @@ def filter_precursors_by_metadata(data_df, id_mapping_df, precursor_col="Precurs
     #check correct data types before filtering
     if type(id_mapping_df) != pd.DataFrame:
         log += "###ERROR###: id_mapping_df provided to filter_precursors_by_metadata is not a dataframe.\n"
+        return data_df, log
     if filter_operator not in ["==","!=","<",">","<=",">="]:
         log += "###ERROR###: Invalid operator provided to filter_precursors_by_metadata, please use one of ==, !=, <, >, <=, >=, &, | .\n"
     #check if filter column is present
@@ -590,7 +502,7 @@ def filter_precursors_by_metadata(data_df, id_mapping_df, precursor_col="Precurs
         log += f"###ERROR###: COLUMN KEY ERROR - column '{precursor_col}' not found in id_mapping_df. Returning unfiltered data.\n"
     
     # catch error and return
-    if "###ERRROR###" in log:
+    if "###ERROR###" in log:
         return data_df, log
     
     if filter_value == "None" or pd.isna(filter_value):
@@ -599,10 +511,11 @@ def filter_precursors_by_metadata(data_df, id_mapping_df, precursor_col="Precurs
             #log filtering method
             log += f"{time.strftime('%Y-%m-%d%t%H:%M:%S')}\tRemoving precursors with missing values in id mapping column {str(filter_col)}.\n"
         elif filter_operator == "==":
-            drop_precursors = list(set(data_df.columns) & set(id_mapping_df[~id_mapping_df[filter_col].isna()][precursor_col]))
+            drop_precursors = list(set(data_df.index) & set(id_mapping_df[~id_mapping_df[filter_col].isna()][precursor_col]))
             log += f"{time.strftime('%Y-%m-%d%t%H:%M:%S')}\tOnly keeping precursors with missing values in id mapping column {str(filter_col)}.\n"
         else:
-            log += f"###WARNING###: Provided operator {filter_operator} not allowed for filtering on missing values (value {filter_value} provided.\n\t\t\t\t\tFiltering of precursors by metadata skipped.\n"
+            log += f"###WARNING###: Provided operator {filter_operator} not allowed for filtering on missing values (value {filter_value} provided).\n\t\t\t\t\tFiltering of precursors by metadata skipped.\n"
+            return data_df, log
     else:
         # define key_value with respect to its datatype
         filter_col_dtype = id_mapping_df[filter_col].dtype
@@ -617,22 +530,22 @@ def filter_precursors_by_metadata(data_df, id_mapping_df, precursor_col="Precurs
             filter_value = int(filter_value)
         else:
             filter_value = str(filter_value)
-    
-    #log filtering method
-    log += f"{time.strftime('%Y-%m-%d%t%H:%M:%S')}\tFiltering data for samples that satisfy id_mapping_df['{str(filter_col)}'] {str(filter_operator)} {str(filter_value)}.\n"
 
-    #apply filtering
-    try:
-        mask = operators[filter_operator](id_mapping_df[filter_col], filter_value)
-        drop_precursors = list(set(data_df.index) - set(id_mapping_df[mask][precursor_col]))
-    except Exception as e:
-        log += "###ERROR###: Filtering on metadata failed for "+f"id_mapping_df[id_mapping_df[{filter_col}]{filter_operator}{str(filter_value)}]{[precursor_col]}"+".\n"
-        log += "###ERROR###: Filtering on metadata failed for "+f"id_mapping_df[id_mapping_df[{filter_col}]{filter_operator}{repr(filter_value)}]{[precursor_col]}"+".\n"
-        log += f"###ERROR###: Reason: {e}\n"
-        return([data_df, log])
+        #log filtering method
+        log += f"{time.strftime('%Y-%m-%d%t%H:%M:%S')}\tFiltering data for precursors that satisfy id_mapping_df['{str(filter_col)}'] {str(filter_operator)} {str(filter_value)}.\n"
 
-    #remove precursors from data
-    data_df.drop(drop_precursors,axis=0,inplace=True)
+        #apply filtering
+        try:
+            mask = operators[filter_operator](id_mapping_df[filter_col], filter_value)
+            drop_precursors = list(set(data_df.index) - set(id_mapping_df[mask][precursor_col]))
+        except Exception as e:
+            log += "###ERROR###: Filtering on metadata failed for "+f"id_mapping_df[id_mapping_df[{filter_col}]{filter_operator}{str(filter_value)}]{[precursor_col]}"+".\n"
+            log += "###ERROR###: Filtering on metadata failed for "+f"id_mapping_df[id_mapping_df[{filter_col}]{filter_operator}{repr(filter_value)}]{[precursor_col]}"+".\n"
+            log += f"###ERROR###: Reason: {e}\n"
+            return([data_df, log])
+
+    #remove precursors from data (returns a new DataFrame, the caller's data_df is not modified)
+    data_df = data_df.drop(drop_precursors,axis=0)
     
     # remove samples with all missing values after precursor exclusion
     data_df = data_df.dropna(how="all",axis=1)
@@ -737,7 +650,8 @@ def replace_labelled_precursors(data_df, id_mapping_df, mask_df, precursor_col="
     if len(flagged_precursors)>0:
         # Create a dataframe for translations
         replace_df = pd.DataFrame(index=flagged_precursors,columns=["replaced_precursor"])
-        replace_df["replaced_precursor"] = replace_df.index.to_series().replace(to_replace=target_label, value=replace_label, regex=True)
+        # literal replacement (labels like "(SILAC-K-L)" contain regex special characters)
+        replace_df["replaced_precursor"] = replace_df.index.to_series().str.replace(target_label, replace_label, regex=False)
         # Update indices
         data_df.rename(index=replace_df["replaced_precursor"].to_dict(),inplace=True)
         mask_df.rename(index=replace_df["replaced_precursor"].to_dict(),inplace=True)
@@ -957,7 +871,7 @@ if __name__ == "__main__":
         #helper.logger(log_file, module_output=log)
         
         #parameter extraction
-        methods = parameters_dict['filtering_wide_methods'].replace(" ", "").split(";")
+        methods = [m for m in str(parameters_dict.get('filtering_wide_methods') or "").replace(" ", "").split(";") if m != ""]
         #for multiple calls of filter_precursors_by_metadata define a counter accessing correct parameter subset, initialized with zero
         filter_precursors_by_metadata_counter = 0
         data_processed_df = data_df
@@ -987,7 +901,9 @@ if __name__ == "__main__":
                         #select corresponding column, operator and value
                         key_value = str(parameters_dict['sample_filter_values']).split(";")[k]
                         key_operator = str(parameters_dict['sample_filter_operators']).split(";")[k]
-                        
+                        # name in mask description and filtered_samples.tsv: condition the kept samples satisfy (e.g. Batch!=2)
+                        filter_name = key_column+key_operator+str(key_value)
+
                         #apply filtering based on metadata
                         data_processed_df, log  = filter_samples_based_on_metadata(data_df=data_processed_df, 
                                                                                    metadata_df=metadata_df, 
@@ -1004,14 +920,14 @@ if __name__ == "__main__":
                             # update mask_df
                             mask_df, mask_description_df, flags = update_mask(data_df=data_processed_df,
                                                                               axis='samples', 
-                                                                              method=key_column+"="+str(key_value),
+                                                                              method=filter_name,
                                                                               mask_df=mask_df, 
                                                                               mask_description_df=mask_description_df, 
                                                                               pre_method_columns=pre_method_columns,
                                                                               pre_method_rows=pre_method_rows)
                             
                             #remember excluded samples
-                            sample_filters_df.loc[flags,key_column+"="+str(key_value)] = True
+                            sample_filters_df.loc[flags,filter_name] = True
                             #log filtering progress
                             num_excluded_samples = len(pre_method_columns) - len(data_processed_df.columns)
                             log += f"\t\t\t\t{num_excluded_samples} samples excluded which do not satisfy metadata_df['{str(key_column)}'] {str(key_operator)} {str(key_value)}.\n"
@@ -1049,7 +965,7 @@ if __name__ == "__main__":
                     
                     #log filtering progress
                     num_excluded_samples = len(pre_method_columns) - len(data_processed_df.columns)
-                    percent_excluded_samples = np.round(num_excluded_samples/len(data_processed_df.columns)*100,2)
+                    percent_excluded_samples = np.round(num_excluded_samples/len(pre_method_columns)*100,2)
                     log += f"\t\t\t\t{num_excluded_samples} ({percent_excluded_samples}%) samples filtered due to too many missing values.\n"
                     helper.logger(log_file,log)
                 
@@ -1088,7 +1004,7 @@ if __name__ == "__main__":
                                                                       pre_method_rows=pre_method_rows)
                     
                     #remember excluded precursors in id_mapping_df
-                    id_mapping_df.loc[id_mapping_df['Precursor.Id'].isin(flags), 'precursor missingness'] = True
+                    id_mapping_df.loc[id_mapping_df[parameters_dict["precursor_col"]].isin(flags), 'precursor missingness'] = True
                     id_mapping_df['precursor missingness'] = id_mapping_df['precursor missingness'].fillna(False)
     
                     #log filtering progress
@@ -1128,7 +1044,7 @@ if __name__ == "__main__":
                                                                       pre_method_rows=pre_method_rows)
                     
                     #remember excluded precursors in id_mapping_df
-                    id_mapping_df.loc[id_mapping_df['Precursor.Id'].isin(flags), "Less than " + str(parameters_dict["min_peptides"]) + " Peptides"] = True
+                    id_mapping_df.loc[id_mapping_df[parameters_dict["precursor_col"]].isin(flags), "Less than " + str(parameters_dict["min_peptides"]) + " Peptides"] = True
                     id_mapping_df["Less than " + str(parameters_dict["min_peptides"]) + " Peptides"] = id_mapping_df["Less than " + str(parameters_dict["min_peptides"]) + " Peptides"].fillna(False)
                     
                     #log filtering progress
@@ -1165,7 +1081,7 @@ if __name__ == "__main__":
                                                                       pre_method_rows=pre_method_rows)
                     
                     #remember excluded precursors in id_mapping_df
-                    id_mapping_df.loc[id_mapping_df['Precursor.Id'].isin(flags), "Less than " + str(parameters_dict["min_precursors"]) + " Precursors"] = True
+                    id_mapping_df.loc[id_mapping_df[parameters_dict["precursor_col"]].isin(flags), "Less than " + str(parameters_dict["min_precursors"]) + " Precursors"] = True
                     id_mapping_df["Less than " + str(parameters_dict["min_precursors"]) + " Precursors"] = id_mapping_df["Less than " + str(parameters_dict["min_precursors"]) + " Precursors"].fillna(False)
                     
                     #log filtering progress
@@ -1176,6 +1092,9 @@ if __name__ == "__main__":
                     filter_col=str(parameters_dict["precursor_filter_col"]).split(";")[filter_precursors_by_metadata_counter]
                     filter_value=str(parameters_dict["precursor_filter_value"]).split(";")[filter_precursors_by_metadata_counter]
                     filter_operator=str(parameters_dict["precursor_filter_operator"]).split(";")[filter_precursors_by_metadata_counter]
+                    # name in mask description and flag column in id_mapping_df: condition the kept precursors satisfy;
+                    # prefix avoids overwriting the filtered column itself (e.g. "Proteotypic") and codes of FILTERING_LONG
+                    filter_name = "precursor filter: "+filter_col+filter_operator+filter_value
                     #apply exclusion of selected precursors
                     data_processed_df, log = filter_precursors_by_metadata(data_df=data_processed_df, 
                                                                            id_mapping_df=id_mapping_df, 
@@ -1193,12 +1112,16 @@ if __name__ == "__main__":
                     # update mask_df
                     mask_df, mask_description_df, flags = update_mask(data_df=data_processed_df,
                                                                       axis='precursors', 
-                                                                      method=parameters_dict["precursor_filter_col"],
-                                                                      mask_df=mask_df, 
-                                                                      mask_description_df=mask_description_df, 
+                                                                      method=filter_name,
+                                                                      mask_df=mask_df,
+                                                                      mask_description_df=mask_description_df,
                                                                       pre_method_columns=pre_method_columns,
                                                                       pre_method_rows=pre_method_rows)
-                    
+
+                    #remember excluded precursors in id_mapping_df
+                    id_mapping_df.loc[id_mapping_df[parameters_dict["precursor_col"]].isin(flags), filter_name] = True
+                    id_mapping_df[filter_name] = id_mapping_df[filter_name].fillna(False)
+
                     #log filtering progress
                     num_excluded_precursors = len(pre_method_rows) - len(data_processed_df.index)
                     log += f"\t\t\t\t{num_excluded_precursors} precursors excluded which do not satisfy id_mapping_df['{str(filter_col)}'] {str(filter_operator)} {str(filter_value)}.\n"
@@ -1215,8 +1138,13 @@ if __name__ == "__main__":
                     log = f"{time.strftime('%Y-%m-%d%t%H:%M:%S')}\tFiltering {parameters_dict['exclusion_list_id_col']} from data as provided by {parameters_dict['exclusion_list_fp']}.\n"
                     helper.logger(log_file,log)
                     # Load exclusion list
-                    if os.path.exists(parameters_dict["exclusion_list_fp"]):
+                    if os.path.exists(str(parameters_dict["exclusion_list_fp"])):
                         id_list = pd.read_csv(parameters_dict["exclusion_list_fp"],header=None)[0].to_list()
+                    else:
+                        helper.logger(log_file,f"###ERROR###: Exclusion list {parameters_dict['exclusion_list_fp']} not found.\n")
+                        if exit_module:
+                            sys.exit(f"###ERROR###: Exclusion list {parameters_dict['exclusion_list_fp']} not found.")
+                        continue
                     #apply filtering by exclusion list
                     data_processed_df, log = filter_precursors_by_exclusionlist(data_df=data_processed_df,
                                                                                 id_mapping_df=id_mapping_df,
@@ -1239,7 +1167,7 @@ if __name__ == "__main__":
                                                                       pre_method_rows=pre_method_rows)
                     
                     #remember excluded precursors in id_mapping_df
-                    id_mapping_df.loc[id_mapping_df['Precursor.Id'].isin(flags), "Exclusion by "+parameters_dict["exclusion_list_fp"]] = True
+                    id_mapping_df.loc[id_mapping_df[parameters_dict["precursor_col"]].isin(flags), "Exclusion by "+parameters_dict["exclusion_list_fp"]] = True
                     id_mapping_df["Exclusion by "+parameters_dict["exclusion_list_fp"]] = id_mapping_df["Exclusion by "+parameters_dict["exclusion_list_fp"]].fillna(False)
                     
                     #log filtering progress
@@ -1264,7 +1192,7 @@ if __name__ == "__main__":
                                                                       pre_method_rows=pre_method_rows)
                     
                     #remember excluded precursors in id_mapping_df
-                    id_mapping_df.loc[id_mapping_df['Precursor.Id'].isin(flags), 'precursor label: '+parameters_dict['remove_label']] = True
+                    id_mapping_df.loc[id_mapping_df[parameters_dict["precursor_col"]].isin(flags), 'precursor label: '+parameters_dict['remove_label']] = True
                     id_mapping_df['precursor label: '+parameters_dict['remove_label']] = id_mapping_df['precursor label: '+parameters_dict['remove_label']].fillna(False)
                     
                     #log filtering progress
@@ -1289,7 +1217,7 @@ if __name__ == "__main__":
                         helper.logger(log_file,log)
                     
                 else:
-                    log = f"###WARNING###: Unknown filtering method: {method} — skipping.\n"
+                    log = f"###WARNING###: Unknown filtering method: {method} — skipping. Allowed: {', '.join(FILTERING_WIDE_METHODS)}.\n"
                     helper.logger(log_file,log)
     
     
@@ -1305,7 +1233,7 @@ if __name__ == "__main__":
             sample_filters_df.to_csv(os.path.join(out_dir_fp, "filtered_samples.tsv"), sep="\t")
             module_output += f"{time.strftime('%Y-%m-%d%t%H:%M:%S')}\tAdditional metadata containing information about filtered samples saved to {os.path.join(out_dir_fp, 'filtered_samples.tsv')}\n"
         #save id_mapping_df
-        id_mapping_df.to_csv(os.path.join(out_dir_fp, "id_mapping.tsv"), sep="\t") # is this the correct location #???
+        id_mapping_df.to_csv(os.path.join(out_dir_fp, "id_mapping.tsv"), sep="\t", index=False)
         module_output += f"{time.strftime('%Y-%m-%d%t%H:%M:%S')}\tInformation about filtered precursors saved to {os.path.join(out_dir_fp, 'id_mapping.tsv')}\n"
         
         #close module

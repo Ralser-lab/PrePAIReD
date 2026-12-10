@@ -45,6 +45,10 @@ from sklearn.preprocessing import SplineTransformer
 #own scripts
 import module_helper as helper
 
+# imputation methods of this module ("no_imputation": missing values of this missingness type are not imputed)
+IMPUTATION_METHODS = ["knn","knn-ML","minval","minval-noise","meanval","meanval-noise","medianval","medianval-noise",
+                      "bpca","graphbased","no_imputation"]
+
 
 ########################################################################
 # Missingness estimation functions
@@ -633,14 +637,49 @@ def medianval_imputation(data_df,axis=1,add_noise=True):
     return(data_df)
 
 
-def bpca_fill(dX, max_iter = 200):
+def bpca_n_components(n_samples, n_ids, n_components = None):
+    """
+    Number of components for bpca_fill.
+
+    Parameters
+    ----------
+    n_samples : int
+        number of samples (rows of the matrix given to bpca_fill).
+    n_ids : int
+        number of ids imputed by bpca_fill (columns with at least 2 distinct observed values).
+    n_components : int or None, optional
+        requested number of components (parameter nPCs_impute). None uses all possible components. The default is None.
+
+    Returns
+    -------
+    q : int
+        number of components, between 1 and q_max = min(n_ids - 1, n_samples - 2).
+    warning_str : str
+        "###WARNING###: ..." line if n_components is outside 1 to q_max and was capped, empty otherwise.
+    """
+    q_max = max(1, min(n_ids - 1, n_samples - 2))
+    if n_components is None:
+        return q_max, ""
+    q = min(max(int(n_components), 1), q_max)
+    if q != int(n_components):
+        return q, f"###WARNING###: nPCs_impute = {n_components} is outside the possible range 1 to {q_max}"\
+            + f" (number of ids - 1, number of samples - 2), {q} principal components used.\n"
+    return q, ""
+
+
+def bpca_fill(dX, max_iter = 200, n_components = None):
     """
     Bayesian PCA imputation on peptide or protein profiles as described by Oba et al. https://doi.org/10.1093/bioinformatics/btg287
     downloaded from https://github.com/unifey/bPCAfill, 18.03.2024 17:08, credit to unifey
     Only ids (columns) with at least 2 distinct observed values are imputed. The algorithm standardises every column by its standard deviation;
     a column with fewer than 2 distinct observed values has a standard deviation of NaN or 0, stays unimputed and spreads NaN to the
     imputations of all other columns. Such columns are therefore excluded and returned unchanged (missing values stay NaN).
-    
+    The number of components is n_components, or all possible components min(number of ids - 1, number of samples - 2) if
+    n_components is None (see bpca_n_components); the run time grows strongly with the number of components.
+    The number of components used and a possible warning are stored in dX_filled.attrs["n_components"] and
+    dX_filled.attrs["n_components_warning"].
+    Bug fixes in _bpca_fill_core (before: result equal to mean imputation) were made with Claude Opus 5.5, see _bpca_fill_core.
+
     author: BZ, Claude Opus 5.5
     
     Parameters
@@ -649,6 +688,9 @@ def bpca_fill(dX, max_iter = 200):
         rows equal samples, columns ids (precursors or proteins).
     max_iter : int, optional
         maximum number of iterations. The default is 200.
+    n_components : int or None, optional
+        number of components (capped to 1 to min(number of ids - 1, number of samples - 2)).
+        None uses all possible components. The default is None.
 
     Returns
     -------
@@ -661,16 +703,30 @@ def bpca_fill(dX, max_iter = 200):
         warnings.warn(str(int((~eligible).sum())) + " of " + str(dX.shape[1]) + " ids with fewer than 2 distinct observed values are excluded from bpca_fill and stay unimputed.")
     #at least 2 eligible columns needed (q = number of columns - 1 components)
     if eligible.sum() < 2:
-        return dX.copy()
+        dX_filled = dX.copy()
+        dX_filled.attrs.update(n_components=0, n_components_warning="")
+        return dX_filled
+    q, warning_str = bpca_n_components(n_samples=dX.shape[0], n_ids=int(eligible.sum()), n_components=n_components)
+    if warning_str:
+        warnings.warn(warning_str.strip())
     dX_filled = dX.copy()
-    dX_filled.loc[:,eligible] = _bpca_fill_core(dX.loc[:,eligible], max_iter=max_iter).to_numpy()
+    dX_filled.loc[:,eligible] = _bpca_fill_core(dX.loc[:,eligible], max_iter=max_iter, n_components=q).to_numpy()
+    dX_filled.attrs.update(n_components=q, n_components_warning=warning_str)
     return dX_filled
 
 
-def _bpca_fill_core(dX, max_iter = 200):
+def _bpca_fill_core(dX, max_iter = 200, n_components = None):
     """
     Bayesian PCA imputation as downloaded from https://github.com/unifey/bPCAfill (see bpca_fill), without checks of the input.
     dX: rows equal samples, columns ids; every column needs at least 2 distinct observed values.
+
+    Modified with Claude Opus 5.5 (compared against the original algorithm of Oba et al. and pcaMethods::bpca):
+    - complete rows (gnomiss) are the rows without any missing value (before: all rows with at least one observed value,
+      which together with the sys.maxsize placeholder collapsed the model and returned mean imputation)
+    - convergence is checked every 10 steps (stepsize = 10 as in BPCAfill.m and pcaMethods::bpca)
+    - number of components q = min(d-1, N-2) instead of d-1 (with q >= rank of the data, i.e. more ids than
+      samples, the initial noise precision degenerates and the result equals mean imputation, also in pcaMethods::bpca);
+      n_components (None = all possible components) can set a smaller q, which reduces the run time
     """
     y = dX.copy() # Just following the conventions used in the original paper by Oba et al. (2003)
     cols = y.columns #.tolist()
@@ -681,7 +737,9 @@ def _bpca_fill_core(dX, max_iter = 200):
     y = np.matrix(y).astype(float) 
 
     #--- Initialization for Bayesian PCA imputation
-    N,d = y.shape; q = d-1
+    # number of components: at most N-2 (N samples centred have rank <= N-1; with q >= rank the components explain
+    # all variance, the initial noise precision tau degenerates and the result equals mean imputation)
+    N,d = y.shape; q = max(1, min(d-1, N-2) if n_components is None else min(d-1, N-2, n_components))
     yest = np.copy(y); yest[np.isnan(yest)] = 0 
 
     missidx = {} # dictionary that contains NaN positions (row,col) of dX; {row : list of NaN col in row}
@@ -698,7 +756,7 @@ def _bpca_fill_core(dX, max_iter = 200):
 
     ##--- Removing redundancies in row entries in `badrows` and `goodrows`
     gmiss = list(set(badrows)) # There are NaN(s) in these rows
-    gnomiss = list(set(goodrows)) # None of these rows are completely NaN.
+    gnomiss = [row for row in range(N) if row not in missidx] # complete rows without any NaN (as in BPCA_initmodel.m of Oba et al.)
 
     covy = np.cov(yest.T) # covariance matrix of dX
     U, S, V = np.linalg.svd(np.matrix(covy)) # Singular Value Decomposition of the covariance matrix
@@ -720,6 +778,8 @@ def _bpca_fill_core(dX, max_iter = 200):
     #--- Iteration
 
     ##--- Initialize `tau_old` and fill NaNs in `y` with `sys.maxsize`
+    ##    (placeholder only: complete rows (gnomiss) have no NaN, and in rows with NaN (gmiss) only the
+    ##    observed positions are used, the missing ones are overwritten by the estimate before use)
     tau_old = 1000
     y = np.nan_to_num(y, nan = sys.maxsize)
 
@@ -756,11 +816,13 @@ def _bpca_fill_core(dX, max_iter = 200):
         SigW = Dwinv*(d/N);
         alpha = (2*galpha0 + d)/ (tau*np.diag(W.T*W)+np.diag(SigW)+2*galpha0/balpha0)
 
-        dtau = np.log10(tau) - np.log10(tau_old)
-        if np.abs(dtau) < 1e-4:  break;
-
-        # Update `tau_old`
-        tau_old = tau
+        # convergence check every 10 steps (stepsize = 10 as in BPCAfill.m of Oba et al. and pcaMethods::bpca);
+        # checking every step stops too early on a plateau
+        if (epoch + 1) % 10 == 0:
+            dtau = np.log10(tau) - np.log10(tau_old)
+            if np.abs(dtau) < 1e-4:  break;
+            # Update `tau_old`
+            tau_old = tau
 
     #--- Create imputed dataframe `dX_filled`
     
@@ -1223,6 +1285,12 @@ if __name__ == "__main__":
             else:
                 imputation_mask_df = pd.DataFrame(index=data_df.index,columns=data_df.columns,data="")
                 imputation_mask_df[pd.isna(data_df)] = "simple"
+                # no missingness evaluation: all missing values have the same type ("simple"), nothing to distinguish in the mask
+                # (as for simple_imputation); imputed values get the "Imputed" value in the mask
+                if parameters_dict["remember_missingness_type_in_mask"]:
+                    log = "###WARNING###: remember_missingness_type_in_mask ignored, as no missingness evaluation (eval_missingness_on_protein_presence, eval_missingness_by_detection_threshold) is applied. Imputed values are marked as 'Imputed' in the mask.\n"
+                    helper.logger(log_file, module_output=log)
+                    parameters_dict["remember_missingness_type_in_mask"] = 0
             #remember which and how many values were missing initially
             total_num_values0,num_missing_values0,missing_val_locs0 = obtain_missingness_for_log(data_df=data_df)
             # hierarchical imputation
@@ -1262,14 +1330,14 @@ if __name__ == "__main__":
                                 continue
                             for missingness_type in missingness_types:
                                 if missingness_type == "simple":
-                                    imputation_method = parameters_dict["imputation_method"]
+                                    imputation_method = parameters_dict.get("imputation_method")
                                     imputation_parameters = parameters_dict
-                                    if "knn" in imputation_method:
+                                    if imputation_method in ("knn", "knn-ML"):
                                         k = int(imputation_parameters["knn_k"])
                                 else:
                                     imputation_method = impu_table_df.loc[(impu_table_df[sample_hierarchy]==sample_hierarchy_value) & (impu_table_df["missingness_thresh"]==precursor_hierarchy) & (impu_table_df["missingness_type"]==missingness_type),"imputation_method"].iloc[0]
                                     imputation_parameters = impu_table_df.loc[(impu_table_df[sample_hierarchy]==sample_hierarchy_value) & (impu_table_df["missingness_thresh"]==precursor_hierarchy) & (impu_table_df["missingness_type"]==missingness_type)].iloc[0].to_dict()
-                                    if "knn" in imputation_method:
+                                    if imputation_method in ("knn", "knn-ML"):
                                         k = int(imputation_parameters["k"])
                                 # Impute all missing values for selected precursors and samples, set those which should not be imputed because of different missingness type to nan after imputation
                                 # precursors and samples with all missing values in this subset are not imputed at all in this step
@@ -1298,7 +1366,10 @@ if __name__ == "__main__":
                                 elif imputation_method == "medianval":
                                     data_part_df = medianval_imputation(data_df=data_part_df,axis=parameters_dict["axis"],add_noise=False)
                                 elif imputation_method == "bpca":
-                                    data_part_df = bpca_fill(data_part_df.T).T
+                                    data_part_df = bpca_fill(data_part_df.T, n_components=parameters_dict.get("nPCs_impute"))
+                                    helper.logger(log_file, data_part_df.attrs["n_components_warning"] + time.strftime("%Y-%m-%d%t%H:%M:%S")
+                                                  + f"\tbpca imputation with {data_part_df.attrs['n_components']} principal components.\n")
+                                    data_part_df = data_part_df.T
                                 elif imputation_method == "graphbased":
                                     data_part_df = graphbased_imputation(data_df=data_part_df,
                                                                          id_mapping_df=id_mapping_df,
@@ -1310,13 +1381,18 @@ if __name__ == "__main__":
                                                                          min_ratio_observations=parameters_dict["graphbased_imputation_min_ratio_observations"],
                                                                          weighting=parameters_dict["graphbased_imputation_weighting"],
                                                                          consistency_weighting=parameters_dict["graphbased_imputation_consistency_weighting"])
-    
+                                elif imputation_method == "no_imputation":
+                                    pass
+                                else:
+                                    # unknown or missing method: values of this missingness type stay missing
+                                    helper.logger(log_file, "###WARNING###: Unknown imputation method '" + str(imputation_method) + "' for missingness type '" + str(missingness_type) + "', not imputed. Allowed: " + ", ".join(IMPUTATION_METHODS) + " (missforest, bpca_R, ppca, ppm and lcg run in R).\n")
+
                                 #only allow imputed values for selected missingness type
                                 #missingness_mask_df = imputation_mask_df.loc[precursors,samples]
                                 #data_part_df = data_part_df[(missingness_mask_df == missingness_type) | (missingness_mask_df == "")]
                                 data_part_df =  data_part_df[(imputation_mask_df.loc[data_part_df.index,data_part_df.columns] == missingness_type) & (data_df.loc[data_part_df.index,data_part_df.columns].isna())]
-                                #update data_df with data_part_df
-                                data_df.loc[data_part_df.index,data_part_df.columns] = data_df.loc[data_part_df.index,data_part_df.columns].add(data_part_df,fill_value=0).replace(0,np.nan)
+                                #update data_df with data_part_df (only missing cells are filled, measured values incl. 0 are kept)
+                                data_df.loc[data_part_df.index,data_part_df.columns] = data_df.loc[data_part_df.index,data_part_df.columns].fillna(data_part_df)
                                 # remember which and how many values are missing after imputation
                                 still_total_num_values,num_still_missing_values,still_missing_val_locs = obtain_missingness_for_log(data_df=data_part_df)
                                 #update mask_df with imputed values
@@ -1337,7 +1413,7 @@ if __name__ == "__main__":
                                     frac_missingness_type_from_missing = 0
                                 frac_missingness_type_from_all = num_missing_values_m/total_num_values
                                 log = "\t\t\t\t" + str(np.round(frac_missingness_type_from_all*100,2)) + "% of values of precursors with missingness up to " + str(precursor_hierarchy*100) + "% were missing, of these " + str(np.round(frac_missingness_type_from_missing*100,2)) +"% with missingness type " + missingness_type + "\n"
-                                log += "\t\t\t\t" + str(np.round(frac_imputed_missingness_type*100,2)) + "% of values with missingness type " + str(missingness_type) + " were imputed using imputation method " + imputation_method + ".\n" 
+                                log += "\t\t\t\t" + str(np.round(frac_imputed_missingness_type*100,2)) + "% of values with missingness type " + str(missingness_type) + " were imputed using imputation method " + str(imputation_method) + ".\n"
                                 helper.logger(log_file, module_output=log)
 
             if not parameters_dict["hierarchical_imputation"] or parameters_dict["impute_over_whole_dataset"]: #no hierarchical imputation
@@ -1353,18 +1429,19 @@ if __name__ == "__main__":
                     missingness_types = ["simple"]
 
                 for missingness_type in missingness_types:
+                    # a missing method parameter is handled as unknown method (warning, not imputed)
                     if missingness_type == "simple": #no distinguishment of missingness types
-                        imputation_method = parameters_dict["imputation_method"]
+                        imputation_method = parameters_dict.get("imputation_method")
                     elif missingness_type == "HA":
-                        imputation_method = parameters_dict["imputation_method_HA"]
+                        imputation_method = parameters_dict.get("imputation_method_HA")
                     elif missingness_type == "LA":
-                        imputation_method = parameters_dict["imputation_method_LA"]
+                        imputation_method = parameters_dict.get("imputation_method_LA")
                     elif missingness_type == parameters_dict["missingness_type_protein_absence"]:
-                        imputation_method = parameters_dict["imputation_method_ProtAbsence"]
+                        imputation_method = parameters_dict.get("imputation_method_ProtAbsence")
                     elif missingness_type == parameters_dict["missingness_type_protein_absence"] + "/HA":
-                        imputation_method = parameters_dict["imputation_method_ProtAbsenceHA"]
+                        imputation_method = parameters_dict.get("imputation_method_ProtAbsenceHA")
                     elif missingness_type == parameters_dict["missingness_type_protein_absence"] + "/LA":
-                        imputation_method = parameters_dict["imputation_method_ProtAbsenceLA"]
+                        imputation_method = parameters_dict.get("imputation_method_ProtAbsenceLA")
                     else:
                         continue
                     #remember which and how many values were missing prior imputation
@@ -1407,7 +1484,10 @@ if __name__ == "__main__":
                     elif imputation_method == "medianval":
                         data_part_df = medianval_imputation(data_df=data_part_df,axis=parameters_dict["axis"],add_noise=False)
                     elif imputation_method == "bpca":
-                        data_part_df = bpca_fill(data_part_df.T).T
+                        data_part_df = bpca_fill(data_part_df.T, n_components=parameters_dict.get("nPCs_impute"))
+                        helper.logger(log_file, data_part_df.attrs["n_components_warning"] + time.strftime("%Y-%m-%d%t%H:%M:%S")
+                                      + f"\tbpca imputation with {data_part_df.attrs['n_components']} principal components.\n")
+                        data_part_df = data_part_df.T
                     elif imputation_method == "graphbased":
                         data_part_df = graphbased_imputation(data_df=data_part_df,
                                                         id_mapping_df=id_mapping_df,
@@ -1419,10 +1499,16 @@ if __name__ == "__main__":
                                                         min_ratio_observations=parameters_dict["graphbased_imputation_min_ratio_observations"],
                                                         weighting=parameters_dict["graphbased_imputation_weighting"],
                                                         consistency_weighting=parameters_dict["graphbased_imputation_consistency_weighting"])
-                    
+                    elif imputation_method == "no_imputation":
+                        pass
+                    else:
+                        # unknown or missing method: values of this missingness type stay missing
+                        helper.logger(log_file, "###WARNING###: Unknown imputation method '" + str(imputation_method) + "' for missingness type '" + str(missingness_type) + "', not imputed. Allowed: " + ", ".join(IMPUTATION_METHODS) + " (missforest, bpca_R, ppca, ppm and lcg run in R).\n")
+
                     if parameters_dict["eval_missingness_on_protein_presence"] + parameters_dict["eval_missingness_by_detection_threshold"] > 0:
                         data_part_df =  data_part_df[(imputation_mask_df.loc[data_part_df.index,data_part_df.columns] == missingness_type) & (data_df.loc[data_part_df.index,data_part_df.columns].isna())]
-                        data_df.loc[data_part_df.index,data_part_df.columns] = data_df.loc[data_part_df.index,data_part_df.columns].add(data_part_df,fill_value=0).replace(0,np.nan)
+                        # only missing cells are filled, measured values incl. 0 are kept
+                        data_df.loc[data_part_df.index,data_part_df.columns] = data_df.loc[data_part_df.index,data_part_df.columns].fillna(data_part_df)
                     else:
                         # write imputed values back; precursors above the missingness threshold stay in data_df unimputed
                         data_df.loc[data_part_df.index,data_part_df.columns] = data_part_df
@@ -1448,7 +1534,7 @@ if __name__ == "__main__":
   
                     frac_missingness_type_from_all = num_missing_values/total_num_values
                     log = "\t\t\t\t" + str(np.round(frac_missingness_type_from_all*100,2)) + "% of values were missing, of these " + str(np.round(frac_missingness_type_from_missing*100,2)) +"% with missingness type " + missingness_type + "\n"
-                    log += "\t\t\t\t" + str(np.round(frac_imputed_missingness_type*100,2)) + "% of values with missingness type " + str(missingness_type) + " were imputed using imputation method " + imputation_method + ".\n"
+                    log += "\t\t\t\t" + str(np.round(frac_imputed_missingness_type*100,2)) + "% of values with missingness type " + str(missingness_type) + " were imputed using imputation method " + str(imputation_method) + ".\n"
                     if num_missing_values_m_selected != 0:
                         frac_imputed_missingness_type_selected = len(impu_val_locs)/num_missing_values_m_selected
                     else:

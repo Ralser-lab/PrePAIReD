@@ -14,6 +14,7 @@ functions:
     - create_directory: creates (if not existent) a directory
     - replace_invalid_characters: replaces characters that cannot be decoded in standard encoding, e.g. replace greek letters
     - create_logfile: creates a logfile following changes during pre-processing => DO WE NEEDED?
+    - create_mask_description: creates the mask description (filter name -> mask value) for all filters of the pipeline
     - create_filtering_matrix: creates a pandas.DataFrame keeping track for every precursor in every run why it was filtered, imputed, ...
     - rename_filter_mask_columns: renames diann_sample_column ("File.Name" or "Run") in filter mask columns to shorter sample names
     - create_filename_annotations_file: automatically create metadata with mappings between diann_sample_column, shorter run names and sample group
@@ -449,6 +450,42 @@ def create_logfile(logfilename,ids,savefilename,analysis_folder,profile_annotati
     return
     
 
+def create_mask_description(values_col="Precursor.Quantity", min_peptides="XXX", min_precursors="XXX"):
+    """
+    Creates the mask description (filter name -> value in the mask) for all filters of the pipeline,
+    as used by FILTERING_LONG and written to data_XX_mask_description.tsv.
+
+    Parameters
+    ----------
+    values_col : str, optional
+        column with the quantitative values (name of the zero filter). The default is "Precursor.Quantity".
+    min_peptides : int or str, optional
+        minimum number of peptides per protein. The default is "XXX" (replaced in FILTERING_WIDE if used).
+    min_precursors : int or str, optional
+        minimum number of precursors per protein. The default is "XXX" (replaced in FILTERING_WIDE if used).
+
+    Returns
+    -------
+    mask_description_df : pd.DataFrame
+        index "filter", column "value" (float32), sorted by value. "Imputed" has the value 0.99.
+    later_module_filters : list of str
+        filters applied in later modules (FILTERING_WIDE, NORMALISATION, CORRECTION, IMPUTATION),
+        to be kept in the mask description even if not used in FILTERING_LONG.
+    """
+    long_filters = ["not measured","measured and kept","Proteotypic","Q.Value","Global.Q.Value",
+                    "GG.Q.Value","PG.Q.Value","Protein.Q.Value","Global.PG.Q.Value","Lib.Q.Value",
+                    "Lib.PG.Q.Value","PEP","Ms1.Profile.Corr","Mass.Evidence","Ms1.Profile.Corr + Mass.Evidence",
+                    "Zero "+str(values_col),"Precursor.Charge"]
+    later_module_filters = ["sample missingness","precursor missingness","Min. "+str(min_peptides)+" Peptides",
+                            "Min. "+str(min_precursors)+" Precursors","Normalisation Factors","Correction Missingness","Imputed"]
+    filters = long_filters + later_module_filters
+    mask_description_df = pd.DataFrame({"value": np.arange(len(filters), dtype="float32")},
+                                       index=pd.Index(filters, name="filter"))
+    mask_description_df.loc["Imputed","value"] = 0.99
+    mask_description_df = mask_description_df.sort_values(by="value")
+    return mask_description_df, later_module_filters
+
+
 #create a matrix with precursors as rows and files/runs/samples/fractions as columns to keep track of filtered and imputed precursors
 def create_filtering_matrix(file,metadata_df,min_peptides="XXX",min_precursors="XXX",values="Precursor.Quantity",ids="Precursor.Id",filename_col="filename",diann_sample_column="File.Name"):
     """
@@ -498,17 +535,10 @@ def create_filtering_matrix(file,metadata_df,min_peptides="XXX",min_precursors="
     samples.sort()
     columns_filenames=metadata_df.loc[samples,filename_col]
     mask_df = pd.DataFrame(index=file.set_index(ids).index.unique(), columns=columns_filenames,data=0,dtype=np.int8)
-    # dataframe explaining reasons why peptide was excluded
-    mask_description_df = pd.DataFrame(columns=["filter","value"])
-    #mask_description["filter"] = ["not measured","measured and kept", "excessing_NaNs","Q.Value","Global.Q.Value","GG.Q.Value","PG.Q.Value","Protein.Q.Value","Global.PG.Q.Value","Lib.Q.Value","Lib.PG.Q.Value","Precursor.Charge","Proteotypic","Min. "+str(min_peptides)+" Peptides","Zero "+values,"Imputed"]
-    #reordered to same order as filtering steps
-    mask_description_df["filter"] = ["not measured","measured and kept","Proteotypic","Q.Value","Global.Q.Value","GG.Q.Value","PG.Q.Value","Protein.Q.Value","Global.PG.Q.Value","Lib.Q.Value","Lib.PG.Q.Value","PEP","Ms1.Profile.Corr","Mass.Evidence","Ms1.Profile.Corr + Mass.Evidence","Zero "+values,"Precursor.Charge","sample missingness","precursor missingness","Min. "+str(min_peptides)+" Peptides","Min. "+str(min_precursors)+" Precursors","Imputed"]
-    mask_description_df["value"]=range(0,len(mask_description_df))
+    # dataframe explaining reasons why peptide was excluded (same as in FILTERING_LONG)
+    mask_description_df, _ = create_mask_description(values_col=values, min_peptides=min_peptides, min_precursors=min_precursors)
     #write mask description into logfile
-    log += "\nFiltering matrix to keep track over excluded precursors and proteins created.\nReasons for exclusion of precursors as specified in filter mask\n" + mask_description_df.to_string(index=False) +"\n-----------------------------------------------\n\n"
-    mask_description_df.set_index("filter",inplace=True)
-    mask_description_df = mask_description_df.astype(float)
-    mask_description_df.loc["Imputed","value"] = 0.99
+    log += "\nFiltering matrix to keep track over excluded precursors and proteins created.\nReasons for exclusion of precursors as specified in filter mask\n" + mask_description_df.reset_index().to_string(index=False) +"\n-----------------------------------------------\n\n"
     return([mask_df,mask_description_df,log])
 
 
@@ -781,7 +811,7 @@ def load_metadata(metadata_fp,metadata_sheet="Sheet1", filename_col="File.Name",
         metadata_excel=pd.ExcelFile(metadata_fp)
         #get sheets, check if sheet in there
         if metadata_sheet not in metadata_excel.sheet_names:
-            log += "###ERROR### Metadata file " + metadata_fp + " does not contain provided metadata_sheet " + metadata_sheet
+            log += "###ERROR### Metadata file " + metadata_fp + " does not contain provided metadata_sheet " + metadata_sheet + "\n"
             return([None,log])
         metadata_df=metadata_excel.parse(metadata_sheet)
         metadata_excel.close()
@@ -792,15 +822,12 @@ def load_metadata(metadata_fp,metadata_sheet="Sheet1", filename_col="File.Name",
     if filename_col in metadata_df.columns:
         metadata_df=metadata_df.dropna(subset=[filename_col])
     else:
-        log += "\t\t\t###WARNING### Column " + filename_col +" not found in metadata columns."
+        log += "\t\t\t###WARNING### Column " + filename_col +" not found in metadata columns.\n"
     #if "FileName_trimmed" not in metadata_df.columns and filename_col in metadata_df.columns:
     #    metadata_df["FileName_trimmed"] = list(map(lambda x: x.replace("/", "\\").split("\\")[-1], metadata_df[filename_col].tolist()))
     #if "FileName_trimmed" in metadata_df.columns:
     #    metadata_df.set_index("FileName_trimmed", inplace=True)
-    # drop duplicated indices
-    if sum(metadata_df.index.duplicated())>0:
-        log += "\t\t\t###WARNING### " + str(sum(metadata_df.index.duplicated()))+" indices duplicated in metadata. Duplicated indices are being dropped.\n"
-        metadata_df=metadata_df.drop_duplicates()
+    # uniqueness of file and sample names is checked during initialization (error_check.py)
     log += time.strftime("%Y-%m-%d%t%H:%M:%S") + "\tMetadata loaded successfully.\n"
     return([metadata_df, log])
 
@@ -1402,7 +1429,7 @@ def init_module(module, get_metadata=False, get_id_mapping=False, get_mask=False
             raise ValueError("###ERROR###: log_file required.")
         if not idmap_fp and get_id_mapping:
             raise ValueError("###ERROR###: idmap_fp required.")
-        if not counter:
+        if counter is None:
             raise ValueError("###ERROR###: counter required.")
         if not outname:
             raise ValueError("###ERROR###: outname required.")

@@ -16,6 +16,8 @@ from sklearn.preprocessing import QuantileTransformer
 
 import module_helper as helper
 
+NORMALISATION_METHODS = ["quantile", "quantile_ranked", "median_scaling", "median", "mean"]
+
 ####################################################################
 # Normalization functions
 ####################################################################  
@@ -668,6 +670,9 @@ if __name__ == "__main__":
                                                                                                                                                                                   counter=counter,
                                                                                                                                                                                   outname=outname)
     
+    # missing method parameter: handled as unknown method (warning, data passed on)
+    parameters_dict.setdefault("normalization_method", None)
+
     # Load data
     if parameters_dict["normalization_method"] in ["delayed"]:
         data_arr = np.load(data_df_fp)
@@ -759,7 +764,8 @@ if __name__ == "__main__":
             data_processed_arr, module_output = normalize_delayed(data_arr, module_output, parameters_dict["method"], parameters_dict["bounds"])
         else:
             data_processed_df = data_df
-            module_output += f"###WARNING###: Unknown normalization method: {parameters_dict['normalization_method']} — skipping.\n"
+            module_output += f"###WARNING###: Unknown normalization method: {parameters_dict['normalization_method']} — skipping."\
+                + f" Allowed: {', '.join(NORMALISATION_METHODS)} (vsn and cyclic_loess run in R).\n"
         
         module_output += time.strftime("%Y-%m-%d%t%H:%M:%S")+"\t"+"Normalization finished\n"
     except Exception as e:

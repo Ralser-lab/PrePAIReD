@@ -3164,23 +3164,27 @@ if __name__ == "__main__":
     else:
         workdir, step, meta_df_fp, config_fp, docker_setup = init_module()
     
-    keys = ["Data","F01","F02","F03","F04","F05","F06","F07","F08","F09","F10","F11"]    
-    dict_config_setup, steps = get_config_dict(config_fp, keys, step)
-                
-    parameters_dict_general = helper.load_parameters(dict_config_setup["00_GENERAL"]["Setup"]["param_fp"])
+    keys = ["Data","F01","F02","F03","F04","F05","F06","F07","F08","F09","F10","F11"]
+    try:
+        dict_config_setup, steps = get_config_dict(config_fp, keys, step)
+        parameters_dict_general = helper.load_parameters(dict_config_setup["00_GENERAL"]["Setup"]["param_fp"])
+    except Exception as e:
+        print("###QA_ERROR###: Evaluation config "+str(config_fp)+" or general parameters could not be loaded ("+str(e)+"). Skip evaluation.")
+        sys.exit(1)
+
     try:
         metadata_df, _ = helper.load_metadata(metadata_fp=meta_df_fp,
-                                              metadata_sheet=parameters_dict_general["metadata_sheet"], 
-                                              filename_col=parameters_dict_general["metadata_filename_column"], 
+                                              metadata_sheet=parameters_dict_general["metadata_sheet"],
+                                              filename_col=parameters_dict_general["metadata_filename_column"],
                                               encoding=parameters_dict_general["metadata_encoding"])
         metadata_df.set_index(parameters_dict_general["metadata_sample_column"], inplace=True, drop=False)
-
-    except:
-        raise ValueError("Metadata "+meta_df_fp+" could not be loaded. Skip evaluation.")
+    except Exception as e:
+        print("###QA_ERROR###: Metadata "+str(meta_df_fp)+" could not be loaded ("+str(e)+"). Skip evaluation.")
         sys.exit(1)
-        
+
     if not steps:
-        raise ValueError("Step could not be found")
+        print("###QA_ERROR###: Step could not be found in "+str(config_fp)+". Skip evaluation.")
+        sys.exit(1)
         
     if not docker_setup:
         try:
@@ -3194,24 +3198,30 @@ if __name__ == "__main__":
     for step in steps:
     #step = "01_FILTERING_LONG"
     #step = "05_CORRECTION"
-        data_processed = helper.load_data(dict_config_setup[step]["Data"]["data_processed"])
-        parameters_dict = helper.load_parameters(dict_config_setup[step]["Data"]["param_fp"])
-        #if step == "01_FILTERING_LONG":
-        if dict_config_setup[step]["Data"]["data_origin"] == "None":
-            data_origin = data_processed
-        else:
-            data_origin = helper.load_data(dict_config_setup[step]["Data"]["data_origin"])
-        mask_processed = helper.load_mask(dict_config_setup[step]["Data"]["data_processed"])
-        mask_description_processed = helper.load_mask_description(dict_config_setup[step]["Data"]["data_processed"])
-        
-        log = open(os.path.join(re.search("(.+?)F01",dict_config_setup[step]["F01"]["outfile"]).group(1),"Figure_log.txt"),"w")
+        try:
+            data_processed = helper.load_data(dict_config_setup[step]["Data"]["data_processed"])
+            parameters_dict = helper.load_parameters(dict_config_setup[step]["Data"]["param_fp"])
+            #if step == "01_FILTERING_LONG":
+            if dict_config_setup[step]["Data"]["data_origin"] == "None":
+                data_origin = data_processed
+            else:
+                data_origin = helper.load_data(dict_config_setup[step]["Data"]["data_origin"])
+            mask_processed = helper.load_mask(dict_config_setup[step]["Data"]["data_processed"])
+            mask_description_processed = helper.load_mask_description(dict_config_setup[step]["Data"]["data_processed"])
+
+            log = open(os.path.join(re.search("(.+?)F01",dict_config_setup[step]["F01"]["outfile"]).group(1),"Figure_log.txt"),"w")
+        except Exception as e:
+            print("###QA_ERROR###: Input of step "+str(step)+" could not be loaded ("+str(e)+"). Skip evaluation.")
+            sys.exit(1)
         
         #%%   
         key_figure = "F01"
         if dict_config_setup[step][key_figure]["plot_int_box"] == "1":
-            if "CORRECTION" in step and "batch_cols_meta" in parameters_dict:
+            # color by the first batch column if one is defined (may be missing, null or [] e.g. for adjust_confounders)
+            batch_cols_meta = parameters_dict.get("batch_cols_meta")
+            if "CORRECTION" in step and isinstance(batch_cols_meta, (list, tuple)) and len(batch_cols_meta) > 0:
                 use_metadata_coloring = True
-                column_color = parameters_dict["batch_cols_meta"][0]
+                column_color = batch_cols_meta[0]
             else:
                 use_metadata_coloring = False
                 column_color = None
@@ -3321,7 +3331,7 @@ if __name__ == "__main__":
                     addition = " Missingness."
             elif "SUMMARISATION" in step:
                 dict_config_setup[step][key_figure]["column_color"] = parameters_dict_general["sample_type_column"]
-                addition = " "+str(parameters_dict["sample_type_column"])+"."
+                addition = " "+str(parameters_dict_general["sample_type_column"])+"."
                 dict_config_setup[step][key_figure]["coloring_property"] = None
             else:
                 dict_config_setup[step][key_figure]["column_color"] = None
@@ -3473,14 +3483,18 @@ if __name__ == "__main__":
         #%%
         key_figure = "F09"   
         if dict_config_setup[step][key_figure]["plot_distribution_hist"] == "1":
+            # normalisation factors only exist for the NORMALISATION step
             if "NORMALISATION" in step:
-                normalisation_factors = pd.read_csv(dict_config_setup[step][key_figure]["normalization_factors"], sep="\t", index_col=0)
-                
-                plot_distribution_hist(normalisation_factors, 
-                                       outfile = dict_config_setup[step][key_figure]["outfile"],
-                                       baseline = 0
-                                       )
-                log_legend(captions, key_figure, dict_config_setup[step][key_figure]["outfile"], addition="")
+                try:
+                    normalisation_factors = pd.read_csv(dict_config_setup[step][key_figure]["normalization_factors"], sep="\t", index_col=0)
+
+                    plot_distribution_hist(normalisation_factors,
+                                           outfile = dict_config_setup[step][key_figure]["outfile"],
+                                           baseline = 0
+                                           )
+                    log_legend(captions, key_figure, dict_config_setup[step][key_figure]["outfile"], addition="")
+                except:
+                    print("Error in normalisation factor plotting. Skipped.")
             else:
                 print("Error in normalisation factor plotting. Skipped.")
     
