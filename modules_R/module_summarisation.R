@@ -32,6 +32,8 @@ script_dir <- dirname(script_path)
 
 source(file.path(script_dir, "helper_functions_R.R"))
 
+SUMMARISATION_METHODS <- c("medianpolish", "fastmaxlfq", "plm")
+
 
 #' @title Function for peptide-to-protein summarization in R
 #' @description
@@ -70,24 +72,48 @@ summarize <- function(datapath, parampath, outpath, idmappath, log_file, counter
         stop("No overlap between row names of data and feature ids in id_mapping file.")
     }
     
-    ## call summarization function
+    ## call summarization function; unknown or missing method (switch default):
+    ## ###ERROR### in the log and the script stops (no protein output)
+    method <- get_method(parameter_list, "summarization_method")
     main_summarize <- switch(
-        tolower(parameter_list[["summarization_method"]]),
-        "medianpolish" = function() summarize_median_polish(quant_df, 
+        tolower(method),
+        "medianpolish" = function() summarize_median_polish(quant_df,
                                                             parameter_list,
                                                             mapping_df),
-        "fastmaxlfq" = function() summarize_fast_maxlfq(quant_df, 
+        "fastmaxlfq" = function() summarize_fast_maxlfq(quant_df,
                                                         parameter_list,
                                                         mapping_df),
-        "plm" = function() summarize_plm(quant_df, 
+        "plm" = function() summarize_plm(quant_df,
                                          parameter_list,
-                                         mapping_df))
+                                         mapping_df),
+        function() stop("Unknown summarization method '", method,
+                        "' for the R summarisation module. Allowed: ",
+                        paste(SUMMARISATION_METHODS, collapse = ", "),
+                        " (aligned, mean, hmean, gmean and sum run in Python).", call. = FALSE))
     
     protein_df <- run_with_logging(main_summarize, log_file)
     
     ## replace generated NaNs by NAs
     protein_df[is.nan(as.matrix(protein_df))] <- NA
     protein_df[!is.finite(as.matrix(protein_df))] <- NA
+
+    ## remove proteins without any value (e.g. fewer than min_feat_per_prot
+    ## features in every sample), list them in the log
+    empty <- rowSums(!is.na(as.matrix(protein_df))) == 0
+    if (all(empty)) {
+        stop("No protein with any value left after summarisation (min_feat_per_prot = ",
+             parameter_list[["min_feat_per_prot"]], ").")
+    }
+    if (any(empty)) {
+        removed <- rownames(protein_df)[empty]
+        cat(format(Sys.time(), "%Y-%m-%d\t%H:%M:%S"), "\t", length(removed),
+            " protein(s) without any value removed (min_feat_per_prot = ",
+            parameter_list[["min_feat_per_prot"]], "): ",
+            paste(head(removed, 20), collapse = ", "),
+            if (length(removed) > 20) ", ..." else "", "\n",
+            sep = "", file = log_file, append = TRUE)
+        protein_df <- protein_df[!empty, , drop = FALSE]
+    }
     
     ## load mask + mask_description to save unchanged
     masks <- read_mask_files(datapath)
@@ -259,14 +285,16 @@ summarize_plm <- function(quant_df, parameter_list, mapping_df){
 main <- function() {
     parser <- make_parser()
     args <- parse_args(parser, args = commandArgs(trailingOnly = TRUE))
-    validate_opts(args)
-    
-    summarize(datapath = args$data,
-              parampath = args$params,
-              outpath = args$out,
-              idmappath = args$ids,
-              log_file = args$log,
-              counter = as.numeric(args$counter))
+    # every error (also input checks outside run_with_logging) is logged as ###ERROR###
+    run_module_logged(function() {
+        validate_opts(args)
+        summarize(datapath = args$data,
+                  parampath = args$params,
+                  outpath = args$out,
+                  idmappath = args$ids,
+                  log_file = args$log,
+                  counter = as.numeric(args$counter))
+    }, args$log)
 }
 
 if (sys.nframe() == 0) main()

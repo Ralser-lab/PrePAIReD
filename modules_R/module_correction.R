@@ -32,6 +32,8 @@ script_path <- (function() {
 script_dir <- dirname(script_path)
 source(file.path(script_dir, "helper_functions_R.R"))
 
+CORRECTION_METHODS <- c("limma", "combat_r")
+
 
 #' @title Check feature (precursor) presence per batch
 #' @description
@@ -108,6 +110,39 @@ check_feature_presence_batch <- function(present_matrix, meta_df,
 }
 
 
+#' @title Mark samples removed during correction in the mask
+#' @description
+#' Removed samples stay in the mask; their cells "measured and kept" get the
+#' value of \code{filter_name}. \code{filter_name} is added to the mask
+#' description (max value + 1) if not present.
+#'
+#' @param mask Mask, precursors x samples.
+#' @param mask_description Mask description, rownames = filter, column \code{value}.
+#' @param input_samples Samples of the data given to the module.
+#' @param kept_samples Samples of the corrected data.
+#' @param filter_name Filter used for the removed samples.
+#'
+#' @return list(mask, mask_description, removed)
+mask_removed_samples <- function(mask, mask_description, input_samples, kept_samples,
+                                 filter_name = "Correction Missingness") {
+    removed <- setdiff(input_samples, kept_samples)
+    removed <- removed[removed %in% colnames(mask)]
+    if (length(removed) > 0) {
+        if (!(filter_name %in% rownames(mask_description))) {
+            mask_description[filter_name, "value"] <- floor(max(mask_description$value)) + 1
+            mask_description <- mask_description[order(mask_description$value), , drop = FALSE]
+        }
+        code <- mask_description[filter_name, "value"]
+        measured_value <- mask_description["measured and kept", "value"]
+        for (s in removed) {
+            measured <- !is.na(mask[[s]]) & mask[[s]] == measured_value
+            mask[measured, s] <- code
+        }
+    }
+    list(mask = mask, mask_description = mask_description, removed = removed)
+}
+
+
 #' @title Function for batch correction in R
 #' @description
 #' Reads a quantitative data table and metadata, then performs batch correction
@@ -116,8 +151,8 @@ check_feature_presence_batch <- function(present_matrix, meta_df,
 #' The batch correction step is wrapped in a logging function to capture console
 #' output and messages to a log file.
 #'
-#' Additionally, it passes through the corresponding mask file unchanged so the
-#' pipeline continues to work consistently.
+#' The mask is passed through; samples not in the metadata are removed from the
+#' data, stay in the mask and are marked as "Correction Missingness".
 #'
 #' @param datapath Path to quantitative input data (.tsv).
 #' @param parampath Path to a JSON parameter file.
@@ -135,6 +170,8 @@ batch_correct <- function(datapath, parampath, outpath,
     ## read data (read_tsv_pd checks the feature column for duplicates)
     quant_df <- read_tsv_pd(datapath)
     index_name <- attr(quant_df, "index_name")
+    ## samples given to the module (removed samples are marked in the mask before saving)
+    input_samples <- colnames(quant_df)
 
     ## read metadata
     ## --- The original code used read.table(row.names = 1), which keys the
@@ -226,28 +263,40 @@ batch_correct <- function(datapath, parampath, outpath,
     }
 
     ## method selection
-    method <- parameter_list[["correct_method"]]
+    method <- get_method(parameter_list, "correct_method")
 
-    ## call batch correction. The final unnamed branch is the switch default:
-    ## any method that is not limma / combat_r stops with a clear message
-    ## instead of returning NULL (which would crash inside run_with_logging).
+    ## call batch correction. Unknown or missing method (switch default): data
+    ## passed on unchanged with a ###WARNING### in the log
     main_batch <- switch(
         tolower(method),
         "limma"    = function() batchcorrect_limma(quant_df, meta_df, parameter_list),
         "combat_r" = function() batchcorrect_combat(quant_df, meta_df, parameter_list),
         #"harmony_r"= function() batchcorrect_harmony(quant_df, meta_df, parameter_list) # harmony excluded from the wrapper
-        stop(sprintf("Unknown correct_method '%s'. Supported in R: limma, combat_r.",
-                     method), call. = FALSE)
+        function() {
+            warning("Unknown correction method '", method, "', no correction applied. Allowed: ",
+                    paste(CORRECTION_METHODS, collapse = ", "),
+                    " (harmony, combat, adjust_confounders and adjust_confounders_batchwise run in Python).")
+            quant_df
+        }
     )
 
     corrected_df <- run_with_logging(main_batch, log_file)
 
-    ## write corrected data and pass the mask and mask description through
-    ## unchanged (batch correction does not change the mask)
+    ## write corrected data, mask and mask description; samples removed in this
+    ## module stay in the mask, marked as "Correction Missingness"
     masks <- read_mask_files(datapath, description = TRUE)
+    marked <- mask_removed_samples(masks$mask, masks$mask_description,
+                                   input_samples = input_samples,
+                                   kept_samples = colnames(corrected_df))
+    if (length(marked$removed) > 0) {
+        cat("###WARNING###: ", length(marked$removed),
+            " sample(s) removed during correction, marked as 'Correction Missingness' in the mask:\n\t\t\t\t",
+            paste(marked$removed, collapse = ", "), "\n",
+            sep = "", file = log_file, append = TRUE)
+    }
     write_module_outputs(outpath, counter, corrected_df,
-                         mask = masks$mask,
-                         mask_description = masks$mask_description,
+                         mask = marked$mask,
+                         mask_description = marked$mask_description,
                          index_name = index_name)
 
     return(NULL)
@@ -421,14 +470,16 @@ batchcorrect_combat <- function(quant_df, meta_df, parameter_list){
 main <- function() {
     parser <- make_parser()
     args <- parse_args(parser, args = commandArgs(trailingOnly = TRUE))
-    validate_opts(args)
-
-    batch_correct(datapath = args$data,
-                  parampath = args$params,
-                  outpath = args$out,
-                  metadata = args$md,
-                  log_file = args$log,
-                  counter = as.numeric(args$counter))
+    # every error (also input checks outside run_with_logging) is logged as ###ERROR###
+    run_module_logged(function() {
+        validate_opts(args)
+        batch_correct(datapath = args$data,
+                      parampath = args$params,
+                      outpath = args$out,
+                      metadata = args$md,
+                      log_file = args$log,
+                      counter = as.numeric(args$counter))
+    }, args$log)
 }
 
 if (sys.nframe() == 0) main()

@@ -37,7 +37,8 @@ check_unique_ids <- function(ids, source_file, id_label) {
 #' (\code{""} inside a quoted field is a literal \code{"}), there is no comment
 #' character, so \code{'} and \code{#} are read as plain text. Unlike
 #' \code{read.table}, ids containing these characters are not truncated or
-#' merged across rows.
+#' merged across rows. Leading/trailing spaces of ids, values and headers are
+#' kept (numbers with surrounding spaces are still read as numbers).
 #' @param path Path to the file.
 #' @param row_names If TRUE, the first column is used as row names
 #'   (like \code{index_col = 0} in pandas) after checking it for duplicates.
@@ -55,6 +56,7 @@ read_tsv_pd <- function(path, row_names = TRUE, id_label = "feature", sep = "\t"
               na.strings = c("", "NA", "NaN"),
               integer64 = "double",
               keepLeadingZeros = TRUE,
+              strip.white = FALSE,
               check.names = FALSE,
               data.table = FALSE)
   # fread strips the outer quotes of a quoted field but keeps the escaped ""
@@ -179,6 +181,18 @@ write_module_outputs <- function(outpath, counter, data_df, mask,
   invisible(NULL)
 }
 
+#' @title Method parameter as a single string
+#' @description Returns \code{parameter_list[[key]]} as one string; "" if the
+#' parameter is missing, null or not a single value.
+#' @param parameter_list Parameter list read by \code{read_JSON()}.
+#' @param key Name of the method parameter, e.g. "normalization_method".
+#' @return Character string.
+get_method <- function(parameter_list, key) {
+  method <- parameter_list[[key]]
+  if (is.null(method) || length(method) != 1 || is.na(method)) return("")
+  as.character(method)
+}
+
 #' @title Run R Code with Logging (Append to Existing Log)
 #' @description
 #' Appends all console output, messages, and warnings from an R expression to an existing log file.
@@ -210,7 +224,9 @@ run_with_logging <- function(expr, log_path) {
     withCallingHandlers(
       expr(),
       warning = function(w) {
-        message("###WARNING###: ", conditionMessage(w))
+        ## written to the log directly: message() would pass the message
+        ## handler below and get a "MESSAGE: " prefix
+        cat("###WARNING###: ", conditionMessage(w), "\n", sep = "", file = con)
         invokeRestart("muffleWarning")
       },
       message = function(m) {
@@ -223,6 +239,8 @@ run_with_logging <- function(expr, log_path) {
       ## (returning NULL here masks the cause: downstream code crashes on the
       ##  NULL result with an unrelated message instead of this one)
       message("###ERROR###: ", conditionMessage(e))
+      ## mark as logged, so run_module_logged() does not log it again
+      class(e) <- c("logged_error", class(e))
       stop(e)
     }
   )
@@ -233,6 +251,27 @@ run_with_logging <- function(expr, log_path) {
       file = con)
   
   return(result)
+}
+
+#' @title Run a module and log every error
+#' @description
+#' Runs the module (input checks, reading, method, writing). Any error that was
+#' not already logged by \code{run_with_logging()} (e.g. input checks before the
+#' method runs, unreadable files) is appended to the log as
+#' \code{###ERROR###: <message>}; then the script stops with a non-zero exit code.
+#' @param expr Function without arguments running the module.
+#' @param log_path Path to the log file.
+#' @return The result of \code{expr()}.
+run_module_logged <- function(expr, log_path) {
+  tryCatch(
+    expr(),
+    error = function(e) {
+      if (!inherits(e, "logged_error") && !is.null(log_path) && dir.exists(dirname(log_path))) {
+        cat("###ERROR###: ", conditionMessage(e), "\n", sep = "", file = log_path, append = TRUE)
+      }
+      stop(e)
+    }
+  )
 }
 
 #' @title Read JSON file and convert empty lists to NULL recursively
@@ -324,7 +363,7 @@ make_parser <- function() {
 #'   \item \code{--out}: Must be provided; will be created if it does not exist.
 #'   \item \code{--log}: Must be provided; parent directory must exist.
 #'   \item \code{--counter}: Must be provided and numeric.
-#'   \item \code{--metadata}: Optional; if provided, must exist as a file.
+#'   \item \code{--md}: Optional; if provided, must exist as a file.
 #'   \item \code{--ids}: Optional; if provided, must exist as a file.
 #' }
 validate_opts <- function(opt) {
@@ -362,9 +401,9 @@ validate_opts <- function(opt) {
   if (suppressWarnings(is.na(as.numeric(opt$counter))))
     stop("--counter must be numeric", call. = FALSE)
   
-  # Optional metadata file
-  if (!is.null(opt$metadata) && !file.exists(opt$metadata))
-    stop(sprintf("Metadata file not found: %s", opt$metadata), call. = FALSE)
+  # Optional metadata file (parser option -m/--md)
+  if (!is.null(opt$md) && !file.exists(opt$md))
+    stop(sprintf("Metadata file not found: %s", opt$md), call. = FALSE)
   
   # Optional IDs file
   if (!is.null(opt$ids) && !file.exists(opt$ids))

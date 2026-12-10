@@ -40,6 +40,8 @@ script_dir <- dirname(script_path)
 
 source(file.path(script_dir, "helper_functions_R.R"))
 
+NORMALISATION_METHODS <- c("vsn", "cyclic_loess")
+
 # For internal testing - comment out before pushing
 #source("/home/alvaro/Research/Projects/preprocessing/finished_pipeline/modules_R/helper_functions_R.R")
 
@@ -262,15 +264,20 @@ normalise <- function(datapath, parampath, outpath, log_file, counter) {
   # Load mask and mask description
   masks <- read_mask_files(datapath)
 
-  # Call normalize() with logging
-  normalized_df <- run_with_logging(
-    function() normalize(
-      data   = DM_df,
-      method = parameter_list[["normalization_method"]],
-      params = parameter_list
-    ),
-    log_file
-  )
+  # Call normalize() with logging; unknown or missing method: data passed on
+  # unchanged with a ###WARNING### in the log
+  method <- get_method(parameter_list, "normalization_method")
+  if (tolower(method) %in% NORMALISATION_METHODS) {
+    main_normalise <- function() normalize(data = DM_df, method = method, params = parameter_list)
+  } else {
+    main_normalise <- function() {
+      warning("Unknown normalization method '", method, "', no normalisation applied. Allowed: ",
+              paste(NORMALISATION_METHODS, collapse = ", "),
+              " (quantile, quantile_ranked, median_scaling, median and mean run in Python).")
+      DM_df
+    }
+  }
+  normalized_df <- run_with_logging(main_normalise, log_file)
 
   # Write output - mask and mask description are passed through unchanged
   normalized_df <- as.data.frame(normalized_df)
@@ -293,13 +300,15 @@ main <- function() {
   # Parse input with functions defined in helper_functions_R.R
   parser <- make_parser()
   args   <- parse_args(parser, args = commandArgs(trailingOnly = TRUE))
-  validate_opts(args)
-
-  normalise(datapath  = args$data,
-            parampath = args$params,
-            outpath   = args$out,
-            log_file  = args$log,
-            counter   = args$counter)
+  # every error (also input checks outside run_with_logging) is logged as ###ERROR###
+  run_module_logged(function() {
+    validate_opts(args)
+    normalise(datapath  = args$data,
+              parampath = args$params,
+              outpath   = args$out,
+              log_file  = args$log,
+              counter   = args$counter)
+  }, args$log)
 }
 
 if (sys.nframe() == 0) main()
