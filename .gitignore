@@ -34,6 +34,7 @@ htmlcov/
 .coverage
 *.cover
 *.py,cover
+coverage/
 
 # Build and distribution
 build/
@@ -82,46 +83,3 @@ data/
 .claude/
 *.cover
 *.py,cover
-
-# Build and distribution
-build/
-dist/
-*.egg-info/
-.eggs/
-MANIFEST
-
-# C extensions
-*.so
-
-# IDE and editor-specific files
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# Anaconda environment
-*.conda
-*.env
-
-# PEP 582 (used by pipx)
-__pypackages__/
-
-# macOS-specific files
-*.DS_Store
-.Trashes
-._*
-
-# Ignore mypy cache
-.mypy_cache/
-
-# Ignore Pycharm project files
-/.idea/
-
-# Ignore Jupyter notebook config
-/.jupyter/
-
-# Ignore Poetry virtual environments
-.poetry/
-
-# Ignore Test data
-data/
