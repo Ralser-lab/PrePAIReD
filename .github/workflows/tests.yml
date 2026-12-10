@@ -1,0 +1,27 @@
+# Unit and contract tests (pytest + testthat) in the pipeline image, see tests/README.md.
+# Runs on every push to main, on pull requests and manually (Actions tab -> tests -> Run workflow).
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # pipeline image the tests run in (same as params.container_image in nextflow.config)
+  PIPELINE_IMAGE: ghcr.io/ralser-lab/preprocessing:0.2.0
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Build test image (pipeline image + pytest + testthat)
+        run: docker build -t prepaired-tests --build-arg BASE_IMAGE="$PIPELINE_IMAGE" tests/
+
+      - name: Run tests
+        run: docker run --rm -v "$PWD":"$PWD" -w "$PWD" prepaired-tests bash tests/run_tests.sh
