@@ -5,6 +5,6 @@
 #
 ARG BASE_IMAGE=ghcr.io/ralser-lab/preprocessing:0.2.0
 FROM ${BASE_IMAGE}
-RUN pip install --no-cache-dir pytest \
- && Rscript -e 'install.packages("testthat", repos = "https://cloud.r-project.org")' \
- && Rscript -e 'library(testthat)'
+RUN pip install --no-cache-dir pytest pytest-cov "coverage>=7.10" \
+ && Rscript -e 'install.packages(c("testthat", "covr"), repos = "https://cloud.r-project.org")' \
+ && Rscript -e 'library(testthat); library(covr)'

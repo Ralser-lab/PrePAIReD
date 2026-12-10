@@ -1,0 +1,19 @@
+# Codecov settings (coverage uploaded by .github/workflows/tests.yml).
+# Coverage is reported only: a lower coverage does not mark a commit or pull request as failed.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+
+# separate coverage for Python and R (flags of the uploads), shown per flag on codecov.io
+flags:
+  python:
+    paths:
+      - modules_python/
+  R:
+    paths:
+      - modules_R/

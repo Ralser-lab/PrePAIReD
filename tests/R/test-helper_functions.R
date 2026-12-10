@@ -1,8 +1,7 @@
 # Unit tests for modules_R/helper_functions_R.R (shared I/O and utilities of the R modules).
 
 suppressPackageStartupMessages(library(optparse))
-h <- new.env()
-suppressPackageStartupMessages(source(file.path(modules_r, "helper_functions_R.R"), local = h))
+h <- load_module("helper_functions_R.R")
 
 first_header <- function(path) strsplit(readLines(path, n = 1), "\t", fixed = TRUE)[[1]][1]
 
