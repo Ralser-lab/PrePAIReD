@@ -110,6 +110,8 @@ def read_parameters_file(txt_file=str, path_to_project_directory=str, metadata_f
     for module in modules:  # loop over modules to generate the json files
         if run_error_check:
             update_log(log, f"Start Error check for {module}.")
+            with open(log, "r") as log_file:  # errors logged before this module
+                n_errors_before = log_file.read().count("###ERROR###")
         # print(module_folder)
         with open(f"{params_folder}/{module}_Parameters.txt", "r") as txt_to_json:# open the module parameter file
             #flag_var = None
@@ -185,7 +187,12 @@ def read_parameters_file(txt_file=str, path_to_project_directory=str, metadata_f
                                 # print(dict1)
                     json.dump(dict1, out_file, indent=4, sort_keys=False)  # write to module
         if run_error_check:
-            update_log(log,f"Error check successfully finished for {module}.") 
+            with open(log, "r") as log_file:
+                n_errors_module = log_file.read().count("###ERROR###") - n_errors_before
+            if n_errors_module == 0:
+                update_log(log,f"Error check successfully finished for {module}.")
+            else:
+                update_log(log,f"Error check finished for {module} with {n_errors_module} error(s), see above.")
 
     for file in glob.glob(os.path.join(params_folder, "*.txt")): # remove txt files if wanted
         os.remove(file)

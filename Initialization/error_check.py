@@ -618,10 +618,11 @@ def error_check(value, variable: str, module: str, flag_dictionary: dict, operat
             try:
                 dict_to_use = operation_dictionary[current_flag][current_flag_value][variable]
                 parameters_list.append(variable)
-            except:
+            except KeyError:
                 update_log(log,
                            f"###ERROR###: {variable} is not present for flag {current_flag}={current_flag_value}. Please remove manually to avoid any unwanted inconsistencies later on.")
-                # print(dict_to_use)
+                # no checks possible for this parameter (no dict_to_use), continue with the next parameter
+                return current_flag, current_flag_value, parameters_list
 
     # print(module)
     # print(variable)

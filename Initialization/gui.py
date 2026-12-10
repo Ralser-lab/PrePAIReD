@@ -2515,7 +2515,6 @@ class FilteringLongParameterConfig(QWidget):
         flags_dict["FILTERING_LONG"]["filter_by_zero_values"]["VisibleIf"] = {"input_origin":"diann"}
         flags_dict["FILTERING_LONG"]["filter_by_evidence"]["VisibleIf"] = {"input_origin":"diann"}
         flags_dict["FILTERING_LONG"]["filter_by_MScorr_evidence_combined"]["VisibleIf"] = {"input_origin":"diann"}
-        flags_dict["FILTERING_LONG"]["filter_by_precursorcharge"]["VisibleIf"] = {"input_origin":"diann"}
 
         widget = DynamicParameterConfig(
             step,
