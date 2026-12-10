@@ -27,7 +27,7 @@ fi
 
 echo "===== Python (pytest) ====="
 if [ $coverage -eq 1 ]; then
-    python -m pytest tests --cov --cov-config=tests/.coveragerc \
+    python -m pytest tests --cov --cov-config=tests/coverage.ini \
         --cov-report=term --cov-report=xml --cov-report=html "$@"
 else
     python -m pytest tests "$@"
