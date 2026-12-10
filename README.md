@@ -2,10 +2,10 @@
 ![Python](https://img.shields.io/badge/Python-3.12-green.svg)
 ![R](https://img.shields.io/badge/R-4.4-276DC3.svg?logo=r&logoColor=white&v=2)
 ![Nextflow](https://img.shields.io/badge/Nextflow-26.0-3ac486.svg?logo=nextflow&logoColor=white)
-![Version](https://img.shields.io/badge/Version-0.2.0-orange.svg)
+![Version](https://img.shields.io/badge/Version-0.2.1-orange.svg)
 [![Docs](https://img.shields.io/badge/Docs-PDF-blue.svg)](docs/Manual_PrePAIReD.pdf)
 ![Last Commit](https://img.shields.io/github/last-commit/Ralser-lab/PrePAIReD)
-![Status](https://img.shields.io/badge/Status-Active-brightgreen.svg)
+[![tests](https://github.com/Ralser-lab/PrePAIReD/actions/workflows/tests.yml/badge.svg)](https://github.com/Ralser-lab/PrePAIReD/actions/workflows/tests.yml)
 [![DOI](https://img.shields.io/badge/DOI-10.64898%2F2026.11.27.769732-blue.svg)](https://doi.org/10.64898/2026.11.27.769732)
 
 # PrePAIReD
