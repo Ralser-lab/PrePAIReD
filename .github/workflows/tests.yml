@@ -1,5 +1,7 @@
 # Unit and contract tests (pytest + testthat) in the pipeline image, see tests/README.md.
 # Runs on every push to main, on pull requests and manually (Actions tab -> tests -> Run workflow).
+# The code coverage of modules_python/ and modules_R/ is uploaded to Codecov (needs the
+# repository secret CODECOV_TOKEN); the Python HTML report is kept as artifact of the run.
 name: tests
 
 on:
@@ -20,8 +22,34 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
-      - name: Build test image (pipeline image + pytest + testthat)
+      - name: Build test image (pipeline image + pytest + testthat + coverage tools)
         run: docker build -t prepaired-tests --build-arg BASE_IMAGE="$PIPELINE_IMAGE" tests/
 
-      - name: Run tests
-        run: docker run --rm -v "$PWD":"$PWD" -w "$PWD" prepaired-tests bash tests/run_tests.sh
+      - name: Run tests with coverage
+        run: docker run --rm -v "$PWD":"$PWD" -w "$PWD" prepaired-tests bash tests/run_tests.sh --coverage
+
+      - name: Upload Python coverage to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/coverage_python.xml
+          flags: python
+          fail_ci_if_error: false
+
+      - name: Upload R coverage to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/coverage_R.xml
+          flags: R
+          fail_ci_if_error: false
+
+      - name: Keep the Python coverage report (HTML) as artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 30
