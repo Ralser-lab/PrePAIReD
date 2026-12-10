@@ -6,6 +6,7 @@
 [![Docs](https://img.shields.io/badge/Docs-PDF-blue.svg)](docs/Manual_PrePAIReD.pdf)
 ![Last Commit](https://img.shields.io/github/last-commit/Ralser-lab/PrePAIReD)
 [![tests](https://github.com/Ralser-lab/PrePAIReD/actions/workflows/tests.yml/badge.svg)](https://github.com/Ralser-lab/PrePAIReD/actions/workflows/tests.yml)
+[![codecov](https://codecov.io/gh/Ralser-lab/PrePAIReD/graph/badge.svg)](https://codecov.io/gh/Ralser-lab/PrePAIReD)
 [![DOI](https://img.shields.io/badge/DOI-10.64898%2F2026.11.27.769732-blue.svg)](https://doi.org/10.64898/2026.11.27.769732)
 
 # PrePAIReD
