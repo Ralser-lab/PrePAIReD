@@ -22,6 +22,11 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
+      # the image runs as its own user (mambauser), not as the runner user who owns the checkout:
+      # allow it to write the coverage reports into the repository folder
+      - name: Make the checkout writable for the container user
+        run: chmod -R a+rwX "$GITHUB_WORKSPACE"
+
       - name: Build test image (pipeline image + pytest + testthat + coverage tools)
         run: docker build -t prepaired-tests --build-arg BASE_IMAGE="$PIPELINE_IMAGE" tests/
 
