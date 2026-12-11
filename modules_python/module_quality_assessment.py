@@ -231,32 +231,38 @@ def get_colors_selection(column_values_origin, column_values_processed=None, cma
     """
 
     cmap_ = plt.get_cmap(cmap)
-    
+    color_nan = (0.7, 0.7, 0.7, 1.0) # missing values (NaN/None) are colored grey
+
+    column_values_origin = pd.Series(np.asarray(column_values_origin, dtype=object))
+    if column_values_processed is not None:
+        column_values_processed = pd.Series(np.asarray(column_values_processed, dtype=object))
+
     if continuous:
+        column_values_origin = pd.to_numeric(column_values_origin, errors="coerce")
         if column_values_processed is not None:
-            vmin = min(min(column_values_origin),min(column_values_processed))
-            vmax = max(max(column_values_origin),max(column_values_processed))
+            column_values_processed = pd.to_numeric(column_values_processed, errors="coerce")
+            vmin = np.nanmin((np.nanmin(column_values_origin),np.nanmin(column_values_processed)))
+            vmax = np.nanmax((np.nanmax(column_values_origin),np.nanmax(column_values_processed)))
         else:
-            vmin = min(column_values_origin)
-            vmax = max(column_values_origin)
+            vmin = np.nanmin(column_values_origin)
+            vmax = np.nanmax(column_values_origin)
         norm = mpl.colors.Normalize(vmin=vmin, vmax=vmax)
         values_dict = {}
     else:
-        indexes = np.unique(column_values_origin, return_index=True)[1]
-        if isinstance(column_values_origin, pd.Series):
-            values = [column_values_origin.values[index] for index in sorted(indexes)]
-        else:
-            values = [column_values_origin[index] for index in sorted(indexes)]
+        # unique non-missing values in order of first occurrence (no sorting -> mixed types/NaN are fine)
+        values = list(pd.unique(column_values_origin.dropna()))
+        if column_values_processed is not None:
+            values += [value for value in pd.unique(column_values_processed.dropna()) if value not in values]
         values_dict = {value:(1+2*ind)/(2*len(values)) for ind,value in enumerate(values)}
-        column_values_origin = np.vectorize(values_dict.get)(column_values_origin)
-        bounds = np.linspace(0,1,len(values)+1)
+        column_values_origin = column_values_origin.map(values_dict)
+        bounds = np.linspace(0,1,max(len(values),1)+1)
         norm = mpl.colors.BoundaryNorm(bounds, cmap_.N)
         if column_values_processed is not None:
-            column_values_processed = np.vectorize(values_dict.get)(column_values_processed)
-        
-    colors_origin = [cmap_(norm(el)) for el in column_values_origin]
+            column_values_processed = column_values_processed.map(values_dict)
+
+    colors_origin = [color_nan if pd.isna(el) else cmap_(norm(el)) for el in column_values_origin]
     if column_values_processed is not None:
-        colors_processed = [cmap_(norm(el)) for el in column_values_processed]
+        colors_processed = [color_nan if pd.isna(el) else cmap_(norm(el)) for el in column_values_processed]
         return colors_origin, colors_processed, norm, values_dict
     return colors_origin, norm, values_dict
 
@@ -2347,7 +2353,7 @@ def plot_scatter_series(data_origin, metadata, column_metadata, data_processed =
     else:
         gs = GridSpec(top_n,1, hspace = 0.05)
     
-    x_lim = (np.min(metadata[column_metadata].values),np.max(metadata[column_metadata].values))
+    x_lim = (np.nanmin(metadata[column_metadata].values),np.nanmax(metadata[column_metadata].values))
     
     for ind, el in enumerate(selection):
         
@@ -2385,8 +2391,10 @@ def plot_scatter_series(data_origin, metadata, column_metadata, data_processed =
         
         if plot_linreg:
             if use_metadata_coloring:
-                for value in set(metadata.loc[indices_origin,column_color]):
+                for value in metadata.loc[indices_origin,column_color].dropna().unique():
                     indices_origin_nonan = [index for index in indices_origin if not np.isnan(metadata.loc[index,column_metadata]) and not np.isnan(data_origin.loc[el,index]) and metadata.loc[index,column_color]==value]
+                    if len(indices_origin_nonan) < 2 or metadata.loc[indices_origin_nonan,column_metadata].nunique() < 2:
+                        continue # not enough data points in this group for a linear fit
                     x = [np.min(metadata.loc[indices_origin_nonan,column_metadata]),np.max(metadata.loc[indices_origin_nonan,column_metadata])]
                     coef = np.polyfit(metadata.loc[indices_origin_nonan,column_metadata], data_origin.loc[el,indices_origin_nonan],1) #### NaN Handling
                     linreg = np.poly1d(coef)
@@ -2424,8 +2432,10 @@ def plot_scatter_series(data_origin, metadata, column_metadata, data_processed =
             
             if plot_linreg:
                 if use_metadata_coloring:
-                    for value in set(metadata.loc[indices_processed,column_color]):
+                    for value in metadata.loc[indices_processed,column_color].dropna().unique():
                         indices_processed_nonan = [index for index in indices_processed if not np.isnan(metadata.loc[index,column_metadata]) and not np.isnan(data_processed.loc[el,index]) and metadata.loc[index,column_color]==value]
+                        if len(indices_processed_nonan) < 2 or metadata.loc[indices_processed_nonan,column_metadata].nunique() < 2:
+                            continue # not enough data points in this group for a linear fit
                         x = [np.min(metadata.loc[indices_processed_nonan,column_metadata]),np.max(metadata.loc[indices_processed_nonan,column_metadata])]
                         coef = np.polyfit(metadata.loc[indices_processed_nonan,column_metadata], data_processed.loc[el,indices_processed_nonan],1) #### NaN Handling
                         linreg = np.poly1d(coef)
